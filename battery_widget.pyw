@@ -80,6 +80,8 @@ gdi32.GetPixel.restype = w.DWORD
 user32.GetDC.argtypes = [c_void_p]
 user32.GetDC.restype = c_void_p
 user32.ReleaseDC.argtypes = [c_void_p, c_void_p]
+user32.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
+user32.SetWindowPos.restype = w.BOOL
 
 try:
     user32.SetProcessDpiAwarenessContext(c_void_p(-4))
@@ -900,49 +902,72 @@ def _pil_round_line(d, pts, fill, width):
         d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
 
 
+def _blend_hex(hex1, hex2, t):
+    t = max(0.0, min(1.0, t))
+    a, b = _rgba(hex1), _rgba(hex2)
+    c = tuple(int(round(a[i] * (1 - t) + b[i] * t)) for i in range(3))
+    return "#%02x%02x%02x" % c
+
+
 def _render_device_icon(kind, px, color_hex):
+    """实心剪影 + 负空间镂空细节的设备图标，22px 小尺寸也饱满清晰。"""
     from PIL import Image, ImageDraw
-    S = int(px * 6)  # 6x 超采样，边缘非常细腻
+    S = int(px * 8)  # 8x 超采样
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+    d = ImageDraw.Draw(im)  # 默认替换模式：alpha=0 的镂空可直接擦除像素
     u = S / 24.0
     col = _rgba(color_hex)
-    sw = 1.85 * u
+    cut = (0, 0, 0, 0)
 
     def rr(box, rad, fill=None, outline=None, width=1):
         b = [v * u for v in box]
-        d.rounded_rectangle(b, radius=rad * u, fill=fill, outline=outline, width=max(1, int(round(width))))
+        d.rounded_rectangle(
+            b, radius=rad * u, fill=fill, outline=outline,
+            width=max(1, int(round(width * u if isinstance(width, float) else width))),
+        )
 
     if kind == "headset":
-        arc_box = [4.4 * u, 3.0 * u, 19.6 * u, 19.2 * u]
-        d.arc(arc_box, start=180, end=360, fill=col, width=max(1, int(round(sw))))
-        rr([3.0, 11.4, 6.6, 19.6], 1.6, fill=col)
-        rr([17.4, 11.4, 21.0, 19.6], 1.6, fill=col)
+        # 粗头梁弧线
+        arc_box = [3.5 * u, 2.1 * u, 20.5 * u, 19.1 * u]
+        d.arc(arc_box, start=180, end=360, fill=col, width=max(1, int(round(2.85 * u))))
+        # 厚实耳罩（圆角胶囊形）
+        rr([2.4, 10.2, 7.0, 20.6], 1.95, fill=col)
+        rr([17.0, 10.2, 21.6, 20.6], 1.95, fill=col)
     elif kind == "mouse":
-        rr([6.7, 2.6, 17.3, 21.4], 5.3, outline=col, width=sw)
-        _pil_round_line(d, [(12 * u, 3.4 * u), (12 * u, 9.4 * u)], col, sw)
+        rr([6.2, 2.1, 17.8, 21.9], 5.7, fill=col)
+        # 滚轮镂空槽
+        rr([11.05, 5.1, 12.95, 9.5], 0.95, fill=cut)
     elif kind == "keyboard":
-        rr([2.2, 5.4, 21.8, 18.6], 2.6, outline=col, width=sw)
-        for yy, xs in ((9.4, (5.4, 9.1, 12.8, 16.5)), (14.4, (7.0, 10.7, 14.4))):
+        rr([2.0, 5.2, 22.0, 18.8], 3.1, fill=col)
+        xs = [4.55 + i * 3.25 for i in range(5)]
+        for yy in (7.6, 10.8):
             for xx in xs:
-                _pil_round_line(d, [(xx * u, yy * u), ((xx + 1.5) * u, yy * u)], col, sw * 0.85)
+                rr([xx, yy, xx + 2.1, yy + 2.1], 0.45, fill=cut)
+        rr([7.6, 14.2, 16.4, 16.3], 0.5, fill=cut)
     elif kind == "gamepad":
-        rr([2.2, 6.8, 21.8, 17.8], 4.8, outline=col, width=sw)
-        _pil_round_line(d, [(7.2 * u, 12.3 * u), (11.0 * u, 12.3 * u)], col, sw * 0.8)
-        _pil_round_line(d, [(9.1 * u, 10.4 * u), (9.1 * u, 14.2 * u)], col, sw * 0.8)
-        for cx, cy in ((16.4, 11.0), (18.4, 13.4)):
-            r = 1.15 * u
-            d.ellipse([cx * u - r, cy * u - r, cx * u + r, cy * u + r], fill=col)
+        rr([2.2, 6.3, 21.8, 16.6], 4.4, fill=col)
+        # 手柄握把弧度补圆
+        for cx in (5.8, 18.2):
+            r = 3.25 * u
+            d.ellipse([cx * u - r, 15.2 * u - r, cx * u + r, 15.2 * u + r], fill=col)
+        # 十字键与动作键镂空
+        rr([6.3, 10.6, 10.1, 12.0], 0.35, fill=cut)
+        rr([7.5, 9.4, 8.9, 13.2], 0.35, fill=cut)
+        for bx, by in ((15.6, 9.9), (17.7, 12.0)):
+            r = 0.98 * u
+            d.ellipse([bx * u - r, by * u - r, bx * u + r, by * u + r], fill=cut)
     else:
-        rr([2.4, 6.2, 19.2, 17.8], 2.6, outline=col, width=sw)
-        rr([19.2, 9.4, 21.9, 14.6], 1.2, fill=col)
+        rr([2.2, 6.0, 19.2, 18.0], 2.8, fill=col)
+        rr([19.4, 9.2, 21.8, 14.8], 1.1, fill=col)
+        # 内部电量格镂空负空间
+        rr([4.8, 8.7, 15.6, 15.3], 1.3, fill=cut)
 
     return im.resize((px, px), Image.LANCZOS)
 
 
 def _render_bolt_icon(px, color_hex="#F5C542"):
     from PIL import Image, ImageDraw
-    S = int(px * 6)
+    S = int(px * 8)
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     pts = [(0.58, 0.06), (0.20, 0.54), (0.46, 0.54), (0.36, 0.94), (0.80, 0.44), (0.53, 0.44)]
@@ -950,17 +975,86 @@ def _render_bolt_icon(px, color_hex="#F5C542"):
     return im.resize((px, px), Image.LANCZOS)
 
 
+def _render_charge_badge(px, halo_hex, badge_hex="#3BD98C"):
+    """充电徽章：薄荷绿圆底 + 白色闪电 + 一圈与背景同色(透明键色)的隔离环。"""
+    from PIL import Image, ImageDraw
+    S = int(px * 8)
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    m = S * 0.5
+    r_halo = S * 0.50
+    r_in = S * 0.39
+    d.ellipse([m - r_halo, m - r_halo, m + r_halo, m + r_halo], fill=_rgba(halo_hex))
+    d.ellipse([m - r_in, m - r_in, m + r_in, m + r_in], fill=_rgba(badge_hex))
+    pts = [(0.56, 0.27), (0.33, 0.53), (0.47, 0.53), (0.42, 0.73), (0.68, 0.45), (0.53, 0.45)]
+    d.polygon([(x * S, y * S) for x, y in pts], fill=(255, 255, 255, 255))
+    return im.resize((px, px), Image.LANCZOS)
+
+
 def _render_pill_bg(w_px, h_px, fill_hex, outline_hex, radius=13):
     from PIL import Image, ImageDraw
-    s = 3
+    s = 4
     W, H = int(w_px * s), int(h_px * s)
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     d.rounded_rectangle(
-        [1 * s, 1 * s, W - 2 * s, H - 2 * s],
+        [0.5 * s, 0.5 * s, W - 0.5 * s, H - 0.5 * s],
         radius=radius * s, fill=_rgba(fill_hex), outline=_rgba(outline_hex), width=1 * s,
     )
     return im.resize((int(w_px), int(h_px)), Image.LANCZOS)
+
+
+def _render_round_rect(w_px, h_px, fill_hex, outline_hex=None, radius=10):
+    from PIL import Image, ImageDraw
+    s = 4
+    W, H = max(1, int(round(w_px))), max(1, int(round(h_px)))
+    im = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    inset = 0.5 * s if outline_hex else 0
+    d.rounded_rectangle(
+        [inset, inset, W * s - inset, H * s - inset],
+        radius=radius * s, fill=_rgba(fill_hex),
+        outline=_rgba(outline_hex) if outline_hex else None, width=1 * s,
+    )
+    return im.resize((W, H), Image.LANCZOS)
+
+
+def _render_progress_bar(w_px, h_px, pct, fill_hex, track_hex):
+    """圆角进度条，颜色带轻微纵向渐变光泽。"""
+    from PIL import Image, ImageDraw
+    s = 4
+    W, H = int(round(w_px)), int(round(h_px))
+    im = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    r = H * s / 2.0
+    d.rounded_rectangle([0, 0, W * s - 1, H * s - 1], radius=r, fill=_rgba(track_hex))
+    pct = max(0.0, min(100.0, float(pct or 0)))
+    fw = int(round(W * s * pct / 100.0))
+    if fw > 0:
+        fw = max(fw, int(H * s))
+        d.rounded_rectangle([0, 0, fw - 1, H * s - 1], radius=r, fill=_rgba(fill_hex))
+        # 顶部一条柔和高光，让色条更通透
+        hl = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(hl)
+        hd.rounded_rectangle([1, 1, fw - 2, int(H * s * 0.46)], radius=r * 0.8, fill=(255, 255, 255, 34))
+        im = Image.alpha_composite(im, hl)
+    return im.resize((W, H), Image.LANCZOS)
+
+
+def _render_switch(w_px, h_px, on_hex, off_hex, is_on):
+    from PIL import Image, ImageDraw
+    s = 4
+    W, H = int(w_px), int(h_px)
+    im = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    r = H * s / 2.0
+    d.rounded_rectangle([0, 0, W * s - 1, H * s - 1], radius=r, fill=_rgba(on_hex if is_on else off_hex))
+    pad = 2.5 * s
+    d_knob = H * s - 2 * pad
+    cx = (W * s - pad - d_knob / 2.0) if is_on else (pad + d_knob / 2.0)
+    kr = d_knob / 2.0
+    d.ellipse([cx - kr, H * s / 2.0 - kr, cx + kr, H * s / 2.0 + kr], fill=(255, 255, 255, 255), outline=(0, 0, 0, 40) if not is_on else None, width=max(1, int(s * 0.6)))
+    return im.resize((W, H), Image.LANCZOS)
 
 
 # ---------------- Main Widget ----------------
@@ -1025,16 +1119,21 @@ class BatteryWidget:
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Button-3>", self._show_context_menu)
         self.canvas.bind("<Motion>", self._on_hover_motion)
-        self.canvas.bind("<Leave>", self._hide_tip)
+        self.canvas.bind("<Leave>", self._on_canvas_leave)
 
         self.menu = tk.Menu(self.root, tearoff=0)
         self.tray_icon = None
         self._start_tray_icon()
 
         self._details_win = None
-        self._details_body = None
-        self._details_meta = None
+        self._details_canvas = None
         self._details_img_refs = []
+        self._details_hot = []
+        self._details_hover = None
+        self._details_drag = None
+        self._details_refreshing = False
+        self._details_app_icon = None
+        self._hover_idx = -1
         self._show_event = kernel32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
 
         self._apply_position(initial=True)
@@ -1132,7 +1231,7 @@ class BatteryWidget:
             dwmapi.DwmSetWindowAttribute(c_void_p(self.hwnd), 34, byref(no_color), sizeof(no_color))
         except Exception:
             pass
-        user32.SetWindowPos(c_void_p(self.hwnd), HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020)
+        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020)
 
     def _visible_items(self):
         with self.data_lock:
@@ -1142,7 +1241,7 @@ class BatteryWidget:
 
     def _item_width(self, item):
         if self.view_mode() == "icons":
-            return 28
+            return 30
         if self.view_mode() == "compact":
             return 28
         lvl = item["level"]
@@ -1166,7 +1265,7 @@ class BatteryWidget:
         h_px = self.cur_h()
         self.root.geometry(f"{w_px}x{h_px}+{int(x)}+{int(y)}")
         self.canvas.configure(width=w_px, height=h_px)
-        user32.SetWindowPos(c_void_p(self.hwnd), HWND_TOPMOST, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
     def _apply_position(self, initial=False):
         mp = self.cfg.get("manual_pos")
@@ -1210,22 +1309,48 @@ class BatteryWidget:
         self.root.after(2500, self._reposition_loop)
 
     # ----- Drawing icons -----
-    def _icon_photo(self, kind, px, color, crisp=False):
-        key = (kind, px, color, crisp)
+    def _icon_photo(self, kind, px, color, bg_hex=None, crisp=False):
+        key = (kind, px, color, bg_hex, crisp)
         if key not in self._icon_cache:
-            from PIL import ImageTk
+            from PIL import ImageTk, Image
             im = _render_bolt_icon(px, color) if kind == "bolt" else _render_device_icon(kind, px, color)
-            if crisp:
-                # -transparentcolor 是纯底色键透明：边缘阈值二值化可避免半透明像素与透明底色混合出黑边
+            if bg_hex:
+                base = Image.new("RGBA", im.size, _rgba(bg_hex))
+                base.alpha_composite(im)
+                im = base
+            elif crisp:
+                # 纯透明键色(#010101)模式：alpha 二值化后像素要么 100% 图标色要么完全透明，任何壁纸/毛玻璃任务栏都无杂边
                 r, g, b, a = im.split()
-                a = a.point(lambda v: 255 if v >= 115 else 0)
-                im = __import__("PIL.Image", fromlist=["Image"]).merge("RGBA", (r, g, b, a))
+                a = a.point(lambda v: 255 if v >= 100 else 0)
+                im = Image.merge("RGBA", (r, g, b, a))
+            self._icon_cache[key] = ImageTk.PhotoImage(im)
+        return self._icon_cache[key]
+
+    def _slot_photo(self, item, sw, h_px, col, key_bg, hovered=False):
+        """任务栏图标槽位：透明底 + 高 alpha 实心像素 + 充电徽章，适配半透明毛玻璃任务栏。"""
+        from PIL import ImageTk, Image
+        key = ("slot", item.get("kind"), sw, h_px, col, key_bg, bool(item.get("charging")), bool(hovered), self.is_dark())
+        if key not in self._icon_cache:
+            dark = self.is_dark()
+            im = Image.new("RGBA", (int(sw), int(h_px)), (0, 0, 0, 0))
+            icon_col = _blend_hex(col, "#FFFFFF" if dark else "#000000", 0.20) if hovered else col
+            ico = _render_device_icon(item.get("kind", "device"), 22, icon_col)
+            ix = int(round((sw - ico.width) / 2))
+            iy = int(round((h_px - ico.height) / 2)) - 1
+            im.alpha_composite(ico, (max(0, ix), max(0, iy)))
+            if item.get("charging"):
+                # halo 使用纯透明键色，显示时该环自动透明，自然形成图标与徽章间的隔离空隙
+                badge = _render_charge_badge(13, self.TRANSPARENT_BG)
+                im.alpha_composite(badge, (int(sw - 14), int(h_px - 14)))
+            r, g, b, a = im.split()
+            a = a.point(lambda v: 255 if v >= 100 else 0)
+            im = Image.merge("RGBA", (r, g, b, a))
             self._icon_cache[key] = ImageTk.PhotoImage(im)
         return self._icon_cache[key]
 
     def _pill_photo(self, w_px, h_px):
         fill = self.bg_color()
-        outline = "#353535" if self.is_dark() else "#E4E4E4"
+        outline = "#383838" if self.is_dark() else "#E4E4E4"
         key = (w_px, h_px, fill, outline)
         if key not in self._bg_img_cache:
             from PIL import ImageTk
@@ -1242,7 +1367,14 @@ class BatteryWidget:
         items = self._visible_items()
         w_px = self._calc_width()
         h_px = self.cur_h()
+        mode = self.view_mode()
+        # 纯透明键色：任务栏是半透明毛玻璃壁纸时也不会因底色误差留下彩色描边
         bg_now = self.TRANSPARENT_BG if self._use_layered_transparent else self._sample_taskbar_bg()
+        if self._use_layered_transparent:
+            try:
+                self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_BG)
+            except Exception:
+                pass
         self._canvas_bg = bg_now
         self.root.configure(bg=bg_now)
         self.canvas.configure(bg=bg_now, width=w_px, height=h_px)
@@ -1254,17 +1386,18 @@ class BatteryWidget:
             if abs(r.left - x) > 2 or abs(r.top - y) > 2 or abs((r.right - r.left) - w_px) > 2 or abs((r.bottom - r.top) - h_px) > 2:
                 self._move_window(x, y)
 
-        mode = self.view_mode()
         if mode == "pill":
             self.canvas.create_image(w_px // 2, h_px // 2, image=self._pill_photo(w_px, h_px), anchor="center")
 
         self._slot_bounds = []
         cy = h_px // 2
         if not items:
-            if mode in ("compact", "icons"):
-                self.canvas.create_image(w_px / 2, cy, image=self._icon_photo("device", 18, sub), anchor="center")
+            if mode == "icons":
+                self.canvas.create_image(w_px / 2, cy, image=self._icon_photo("device", 20, sub, crisp=True), anchor="center")
+            elif mode == "compact":
+                self.canvas.create_image(w_px / 2, cy, image=self._icon_photo("device", 18, sub, crisp=True), anchor="center")
             else:
-                self.canvas.create_image(18, cy, image=self._icon_photo("device", 14, sub), anchor="center")
+                self.canvas.create_image(18, cy, image=self._icon_photo("device", 14, sub, bg_hex=self.bg_color()), anchor="center")
                 self.canvas.create_text(28, cy + 1, text="无电量设备", anchor="w", fill=sub, font=self.font_small)
         else:
             cur_x = 0 if mode == "icons" else 3
@@ -1274,28 +1407,26 @@ class BatteryWidget:
                 lvl = item["level"]
                 col = self.level_color(lvl)
                 if mode == "icons":
-                    cx = cur_x + sw / 2
-                    # 纯图标模式：图标颜色即电量状态（绿>35%，黄21~35%，红<=20%），充电时右下角带小闪电
-                    self.canvas.create_image(cx - (2 if item.get("charging") else 0), cy, image=self._icon_photo(item["kind"], 20, col, crisp=True), anchor="center")
-                    if item.get("charging"):
-                        self.canvas.create_image(cur_x + sw - 5, h_px - 6, image=self._icon_photo("bolt", 9, "#F5C542", crisp=True), anchor="center")
+                    self.canvas.create_image(
+                        cur_x, 0, anchor="nw",
+                        image=self._slot_photo(item, sw, h_px, col, bg_now, hovered=(self._hover_idx == idx)),
+                    )
                 elif mode == "compact":
                     cx = cur_x + sw / 2
-                    self.canvas.create_image(cx, cy - 3, image=self._icon_photo(item["kind"], 15, icon_col), anchor="center")
-                    # 底部微电量条（充电时右侧留位放小闪电，与电量条保持间距）
-                    bx0 = cur_x + 5
-                    bx1 = cur_x + sw - (13 if item.get("charging") else 5)
-                    by0, by1 = h_px - 7, h_px - 4
-                    track = "#3A3A3A" if dark else "#D5D5D5"
-                    self.canvas.create_rectangle(bx0, by0, bx1, by1, fill=track, outline="")
-                    if lvl is not None:
-                        fw = max(2.5, (bx1 - bx0) * max(0, min(100, lvl)) / 100.0)
-                        self.canvas.create_rectangle(bx0, by0, bx0 + fw, by1, fill=col, outline="")
+                    self.canvas.create_image(cx, cy - 3, image=self._icon_photo(item["kind"], 16, icon_col, crisp=True), anchor="center")
+                    # 底部微电量条（圆角胶囊条）
+                    bx0 = cur_x + 4
+                    bx1 = cur_x + sw - (12 if item.get("charging") else 4)
+                    bw = max(8, int(bx1 - bx0))
+                    self.canvas.create_image(
+                        bx0, h_px - 6, anchor="nw",
+                        image=self._bar_photo_cached(bw, 4, lvl or 0, col, "#3A3A3A" if dark else "#D5D5D5"),
+                    )
                     if item.get("charging"):
-                        self.canvas.create_image(cur_x + sw - 6, h_px - 5.5, image=self._icon_photo("bolt", 7, "#F5C542"), anchor="center")
+                        self.canvas.create_image(cur_x + sw - 8, h_px - 8, image=self._icon_photo("bolt", 8, "#F5C542", crisp=True), anchor="center")
                 else:
                     icon_cx = cur_x + 8 + 7.5
-                    self.canvas.create_image(icon_cx, cy, image=self._icon_photo(item["kind"], 15, icon_col), anchor="center")
+                    self.canvas.create_image(icon_cx, cy, image=self._icon_photo(item["kind"], 15, icon_col, bg_hex=self.bg_color()), anchor="center")
                     txt = f"~{lvl}" if item.get("approx") else f"{lvl}"
                     tx = cur_x + 8 + 15 + 5
                     self.canvas.create_text(tx, cy + 0.5, text=txt, anchor="w", fill=col, font=self.font_num)
@@ -1303,7 +1434,7 @@ class BatteryWidget:
                     self.canvas.create_text(px_end, cy + 2, text="%", anchor="w", fill=sub, font=self.font_pct)
                     end_x = px_end + self.font_pct.measure("%")
                     if item.get("charging"):
-                        self.canvas.create_image(end_x + 6, cy, image=self._icon_photo("bolt", 10, "#F5C542"), anchor="center")
+                        self.canvas.create_image(end_x + 6, cy, image=self._icon_photo("bolt", 10, "#F5C542", bg_hex=self.bg_color()), anchor="center")
                 cur_x += sw
 
         if self.tray_icon is not None:
@@ -1314,19 +1445,40 @@ class BatteryWidget:
             except Exception:
                 pass
 
+    def _bar_photo_cached(self, w, h, lvl, col, track):
+        from PIL import ImageTk
+        key = ("bar", int(w), int(h), int(round(lvl)), col, track)
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_progress_bar(w, h, lvl, col, track))
+        return self._bg_img_cache[key]
+
     # ----- Tooltip (especially useful in compact mode) -----
+    def _on_canvas_leave(self, e):
+        self._hide_tip()
+        if self._hover_idx != -1:
+            self._hover_idx = -1
+            self.draw()
+
     def _on_hover_motion(self, e):
         if self._drag.get("active"):
             return
         found = None
-        for x0, x1, item in self._slot_bounds:
+        found_idx = -1
+        for idx, (x0, x1, item) in enumerate(self._slot_bounds):
             if x0 <= e.x <= x1:
                 found = (x0, item)
+                found_idx = idx
                 break
         if not found:
             self._hide_tip()
+            if self._hover_idx != -1:
+                self._hover_idx = -1
+                self.draw()
             return
         x0, item = found
+        if found_idx != self._hover_idx:
+            self._hover_idx = found_idx
+            self.draw()
         lvl = item["level"]
         approx = "（估算）" if item.get("approx") else ""
         state = " · 充电中" if item.get("charging") else ""
@@ -1479,6 +1631,8 @@ class BatteryWidget:
         self.cfg["theme"] = mode
         save_config(self.cfg)
         self.draw()
+        if self._details_win is not None:
+            self._render_details_body()
 
     def toggle_theme(self):
         modes = ["auto", "dark", "light"]
@@ -1519,12 +1673,10 @@ class BatteryWidget:
         return bool(self.cfg.get("auto_refresh", True))
 
     def _toggle_auto_refresh(self):
-        self._set_auto_refresh(bool(self._auto_refresh_var.get()))
+        self._set_auto_refresh(not self._auto_refresh_enabled())
 
     def _set_auto_refresh(self, enabled):
         self.cfg["auto_refresh"] = bool(enabled)
-        if self._auto_refresh_var is not None:
-            self._auto_refresh_var.set(bool(enabled))
         save_config(self.cfg)
         if enabled:
             # 重新打开自动刷新时立即读一次最新电量
@@ -1532,10 +1684,48 @@ class BatteryWidget:
         if self._details_win is not None:
             self._render_details_body()
 
+    def _ui_palette(self):
+        if self.is_dark():
+            return {
+                "win": "#171A21", "card": "#222631", "card_hover": "#282D3A", "border": "#2E3442",
+                "fg": "#F3F5F9", "sub": "#949DB0", "track": "#363D4D",
+                "accent": "#3ED598", "accent_fg": "#0B2118", "accent_hover": "#5CE4AB",
+                "btn": "#2B3140", "btn_hover": "#373F52", "close_bg": "#D93B3B", "close_hover": "#E54848",
+            }
+        return {
+            "win": "#F5F6FA", "card": "#FFFFFF", "card_hover": "#F1F5FC", "border": "#E2E6EE",
+            "fg": "#171B24", "sub": "#687285", "track": "#E6EAF2",
+            "accent": "#1DAE6E", "accent_fg": "#FFFFFF", "accent_hover": "#179B62",
+            "btn": "#EAEFF7", "btn_hover": "#DCE6F4", "close_bg": "#E54848", "close_hover": "#D93B3B",
+        }
+
+    def _round_photo(self, w, h, fill, outline=None, radius=10):
+        from PIL import ImageTk
+        key = ("rr", int(w), int(h), fill, outline, radius)
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_round_rect(w, h, fill, outline, radius))
+        return self._bg_img_cache[key]
+
+    def _switch_photo(self, w, h, on_col, off_col, is_on):
+        from PIL import ImageTk
+        key = ("sw", w, h, on_col, off_col, bool(is_on))
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_switch(w, h, on_col, off_col, is_on))
+        return self._bg_img_cache[key]
+
+    def _fit_text(self, text, font, max_w):
+        text = str(text or "")
+        if font.measure(text) <= max_w:
+            return text
+        while text and font.measure(text + "…") > max_w:
+            text = text[:-1]
+        return text + "…" if text else ""
+
     def open_details(self, refresh=False):
         self._hide_tip()
         # 关闭自动刷新后，打开弹窗只展示已有读数，不再主动打扰设备
         if refresh and self._auto_refresh_enabled():
+            self._details_refreshing = True
             self.trigger_refresh()
         win = self._details_win
         if win is not None:
@@ -1545,178 +1735,305 @@ class BatteryWidget:
                     win.deiconify()
                     win.lift()
                     win.focus_force()
-                    self._position_details_window(win)
+                    self._position_details_window(win, force=True)
                     return
             except Exception:
                 pass
 
+        pal = self._ui_palette()
         win = tk.Toplevel(self.root)
         win.title("电量助手 - 设备电量")
-        try:
-            win.iconbitmap(resource_path("app.ico"))
-        except Exception:
-            pass
+        win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.resizable(False, False)
-        win.configure(bg=self.bg_color())
+        win.configure(bg=pal["win"])
         win.protocol("WM_DELETE_WINDOW", self._close_details)
         win.bind("<Escape>", lambda _e: self._close_details())
+        win.bind("<FocusOut>", lambda _e: None)
 
-        tk.Label(
-            win, text="设备电量详情", bg=self.bg_color(), fg=self.fg_color(),
-            font=("Microsoft YaHei UI", 12, "bold"), anchor="w",
-        ).pack(fill="x", padx=18, pady=(14, 2))
-        self._details_meta = tk.Label(
-            win, text="", bg=self.bg_color(), fg=self.sub_color(),
-            font=("Microsoft YaHei UI", 8), anchor="w",
-        )
-        self._details_meta.pack(fill="x", padx=18, pady=(0, 8))
-
-        self._details_body = tk.Frame(win, bg=self.bg_color())
-        self._details_body.pack(fill="both", padx=18, pady=4)
-        self._details_img_refs = []
-
-        btns = tk.Frame(win, bg=self.bg_color())
-        btns.pack(fill="x", padx=18, pady=(12, 14))
-        tk.Button(
-            btns, text="立即刷新", command=lambda: self._manual_refresh_details(),
-            font=("Microsoft YaHei UI", 9), width=9, cursor="hand2",
-        ).pack(side="left")
-        if self._auto_refresh_var is None:
-            self._auto_refresh_var = tk.BooleanVar(value=self._auto_refresh_enabled())
-        else:
-            self._auto_refresh_var.set(self._auto_refresh_enabled())
-        tk.Checkbutton(
-            btns, text="自动刷新", variable=self._auto_refresh_var,
-            command=self._toggle_auto_refresh, bg=self.bg_color(), fg=self.fg_color(),
-            activebackground=self.bg_color(), activeforeground=self.fg_color(),
-            selectcolor="#FFFFFF", font=("Microsoft YaHei UI", 9), cursor="hand2",
-        ).pack(side="left", padx=(10, 0))
-        tk.Button(
-            btns, text="关闭", command=self._close_details,
-            font=("Microsoft YaHei UI", 9), width=9, cursor="hand2",
-        ).pack(side="right")
+        cv = tk.Canvas(win, bg=pal["win"], highlightthickness=0, bd=0, width=448, height=360)
+        cv.pack(fill="both", expand=True)
+        cv.bind("<Motion>", self._details_on_motion)
+        cv.bind("<Leave>", self._details_on_leave)
+        cv.bind("<Button-1>", self._details_on_press)
+        cv.bind("<B1-Motion>", self._details_on_drag)
+        cv.bind("<ButtonRelease-1>", self._details_on_release)
 
         self._details_win = win
-        self._render_details_body()
-        win.update_idletasks()
-        self._position_details_window(win)
+        self._details_canvas = cv
+        self._details_img_refs = []
+        self._details_hot = []
+        self._details_hover = None
+        self._details_drag = None
 
-    def _manual_refresh_details(self):
-        if self._details_meta is not None:
+        win.update_idletasks()
+        outer = user32.GetParent(win.winfo_id()) or win.winfo_id()
+        ex = user32.GetWindowLongW(c_void_p(outer), GWL_EXSTYLE)
+        user32.SetWindowLongW(c_void_p(outer), GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW)
+        try:
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND 圆角
+            dwmapi.DwmSetWindowAttribute(c_void_p(outer), 33, byref(pref), sizeof(pref))
+            bc = _rgba(pal["border"])
+            cref = ctypes.c_uint32(bc[0] | (bc[1] << 8) | (bc[2] << 16))
+            dwmapi.DwmSetWindowAttribute(c_void_p(outer), 34, byref(cref), sizeof(cref))
+        except Exception:
+            pass
+
+        try:
+            from PIL import Image, ImageTk
+            app_im = Image.open(resource_path("app.png")).convert("RGBA").resize((26, 26), Image.LANCZOS)
+            self._details_app_icon = ImageTk.PhotoImage(app_im)
+        except Exception:
+            self._details_app_icon = None
+
+        self._render_details_body()
+        self._position_details_window(win, force=True)
+        win.lift()
+        win.focus_force()
+
+    def _details_hot_action(self, x, y):
+        for x0, y0, x1, y1, action in self._details_hot:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return action
+        return None
+
+    def _details_on_motion(self, e):
+        action = self._details_hot_action(e.x, e.y)
+        if self._details_canvas is not None:
             try:
-                self._details_meta.configure(text="正在读取设备电量，请稍候…")
+                self._details_canvas.configure(cursor="hand2" if action else "")
             except Exception:
                 pass
-        self.trigger_refresh()
+        if action != self._details_hover:
+            self._details_hover = action
+            self._render_details_body()
+
+    def _details_on_leave(self, _e):
+        if self._details_hover is not None:
+            self._details_hover = None
+            self._render_details_body()
+
+    def _details_on_press(self, e):
+        action = self._details_hot_action(e.x, e.y)
+        if action in ("close", "closebtn"):
+            self._close_details()
+            return
+        if action == "refresh":
+            self._manual_refresh_details()
+            return
+        if action == "switch":
+            self._set_auto_refresh(not self._auto_refresh_enabled())
+            return
+        if self._details_win is not None and e.y < 78:
+            outer = user32.GetParent(self._details_win.winfo_id()) or self._details_win.winfo_id()
+            r = RECT()
+            user32.GetWindowRect(c_void_p(outer), byref(r))
+            self._details_drag = (e.x_root - r.left, e.y_root - r.top)
+
+    def _details_on_drag(self, e):
+        if self._details_drag and self._details_win is not None:
+            try:
+                outer = user32.GetParent(self._details_win.winfo_id()) or self._details_win.winfo_id()
+                nx = e.x_root - self._details_drag[0]
+                ny = e.y_root - self._details_drag[1]
+                user32.SetWindowPos(outer, HWND_TOPMOST, int(nx), int(ny), 0, 0, 0x0001 | 0x0010)
+            except Exception:
+                pass
+
+    def _details_on_release(self, _e):
+        self._details_drag = None
+
+    def _manual_refresh_details(self):
+        if not self._details_refreshing:
+            self._details_refreshing = True
+            self.trigger_refresh()
+            self._render_details_body()
+            # 兜底：若长时间未返回结果也恢复按钮可点状态
+            self.root.after(10000, self._clear_details_refreshing)
+
+    def _clear_details_refreshing(self):
+        self._details_refreshing = False
+        if self._details_win is not None:
+            try:
+                if self._details_win.winfo_exists():
+                    self._render_details_body()
+            except Exception:
+                pass
 
     def _close_details(self):
         win = self._details_win
         self._details_win = None
-        self._details_body = None
-        self._details_meta = None
+        self._details_canvas = None
         self._details_img_refs = []
+        self._details_hot = []
+        self._details_hover = None
+        self._details_drag = None
         if win is not None:
             try:
                 win.destroy()
             except Exception:
                 pass
 
-    def _position_details_window(self, win):
-        # 只刷新几何布局（update_idletasks 不派发用户事件，避免重入事件循环或操作中途被销毁的控件）
+    def _position_details_window(self, win, force=False):
         try:
             if win is None or not win.winfo_exists():
                 return
             win.update_idletasks()
             outer = user32.GetParent(win.winfo_id()) or win.winfo_id()
-            st = user32.GetWindowLongW(c_void_p(outer), -16)   # GWL_STYLE
-            exst = user32.GetWindowLongW(c_void_p(outer), -20) # GWL_EXSTYLE
-            cr = RECT(0, 0, max(10, win.winfo_reqwidth()), max(10, win.winfo_reqheight()))
-            user32.AdjustWindowRectEx(byref(cr), st, False, exst)
-            outer_w = cr.right - cr.left
-            outer_h = cr.bottom - cr.top
+            ww = int(getattr(win, "_req_w", 448))
+            wh = int(getattr(win, "_req_h", 360))
             r = RECT()
             user32.GetWindowRect(c_void_p(self.hwnd), byref(r))
             sw = user32.GetSystemMetrics(0)
             sh = user32.GetSystemMetrics(1)
-            tx = max(8, min(r.left + 28 - outer_w // 2, sw - outer_w - 8))
-            ty = max(8, min(r.top - outer_h - 10, sh - outer_h - 48))
-            win.geometry(f"{win.winfo_reqwidth()}x{win.winfo_reqheight()}+{tx}+{ty}")
+            cur = RECT()
+            user32.GetWindowRect(c_void_p(outer), byref(cur))
+            tx = max(8, min(r.left + 15 - ww // 2, sw - ww - 8))
+            ty = max(8, min(r.top - wh - 12, sh - wh - 48))
+            # 非高度变化且非首次打开时保留用户拖动后的横向位置
+            if not force and cur.right > cur.left and abs(cur.bottom - cur.top - wh) < 4:
+                return
+            user32.SetWindowPos(outer, HWND_TOPMOST, int(tx), int(ty), ww, wh, 0x0040 | 0x0010)
         except tk.TclError:
             pass
         except Exception:
             diag_log("_position_details_window error", exc_info=True)
 
     def _render_details_body(self):
-        body = self._details_body
-        if body is None:
+        win = self._details_win
+        cv = self._details_canvas
+        if win is None or cv is None:
             return
         try:
-            if not body.winfo_exists():
+            if not win.winfo_exists() or not cv.winfo_exists():
                 return
         except Exception:
             return
-        bg = self.bg_color()
-        fg = self.fg_color()
-        sub = self.sub_color()
-        dark = self.is_dark()
 
-        for child in body.winfo_children():
-            child.destroy()
-        self._details_img_refs = []
+        pal = self._ui_palette()
+        W = 448
+        f_title = tkfont.Font(family="Microsoft YaHei UI", size=13, weight="bold")
+        f_name = tkfont.Font(family="Microsoft YaHei UI", size=10, weight="bold")
+        f_sub = tkfont.Font(family="Microsoft YaHei UI", size=8)
+        f_body = tkfont.Font(family="Microsoft YaHei UI", size=9)
+        f_pct = tkfont.Font(family="Segoe UI", size=20, weight="bold")
 
         with self.data_lock:
             data = list(self.data)
         ts = getattr(self, "_last_update_ts", None)
         ts_txt = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else "--:--:--"
+        auto_on = self._auto_refresh_enabled()
         hidden_set = set(self.cfg.get("hidden_names") or [])
-        if self._details_meta is not None:
-            try:
-                hint = "右键任务栏图标可管理设备" if self._auto_refresh_enabled() else "自动刷新已暂停 · 点“立即刷新”手动读取"
-                self._details_meta.configure(text=f"最近更新：{ts_txt}    ·    {hint}")
-            except Exception:
-                pass
+        hover = self._details_hover
 
+        CH, GAP = 92, 10
+        top_y = 88
+        cards_h = (len(data) * CH + max(0, len(data) - 1) * GAP) if data else 110
+        fy = top_y + cards_h + 12
+        H = fy + 48
+        win._req_w, win._req_h = W, H
+        cv.configure(bg=pal["win"], width=W, height=H)
+        cv.delete("all")
+        self._details_hot = []
+        refs = self._details_img_refs
+
+        # 顶部标题栏（可拖动）
+        if self._details_app_icon is not None:
+            cv.create_image(22, 17, image=self._details_app_icon, anchor="nw")
+        cv.create_text(58, 30, text="电量助手", anchor="w", fill=pal["fg"], font=f_title)
+
+        # 自动刷新状态胶囊
+        st_label = "自动刷新中" if auto_on else "已暂停刷新"
+        st_col = pal["accent"] if auto_on else "#E0A83E"
+        tw = f_sub.measure(st_label)
+        pw = tw + 28
+        px1 = W - 60
+        px0 = px1 - pw
+        pill_bg = _blend_hex(pal["win"], st_col, 0.15)
+        cv.create_image(px0, 18, image=self._round_photo(pw, 24, pill_bg, None, 12), anchor="nw")
+        cv.create_oval(px0 + 10, 27, px0 + 16, 33, fill=st_col, outline="")
+        cv.create_text(px0 + 21, 30, text=st_label, anchor="w", fill=st_col, font=f_sub)
+
+        # 关闭按钮
+        c_x0, c_y0 = W - 48, 15
+        c_bg = pal["close_bg"] if hover == "close" else None
+        if c_bg:
+            cv.create_image(c_x0, c_y0, image=self._round_photo(30, 28, c_bg, None, 9), anchor="nw")
+        cv.create_text(c_x0 + 15, c_y0 + 14, text="✕", fill="#FFFFFF" if c_bg else pal["sub"], font=f_body)
+        self._details_hot.append((W - 52, 11, W - 12, 48, "close"))
+
+        # 更新时间行
+        cv.create_text(24, 67, text=f"最近更新  {ts_txt}", anchor="w", fill=pal["sub"], font=f_sub)
+        cv.create_text(W - 24, 67, text="拖动顶部移动 · Esc 关闭", anchor="e", fill=pal["sub"], font=f_sub)
+
+        bar_w = W - 194
         if not data:
-            tk.Label(
-                body, text="暂未读取到设备电量。\n请确认耳机/鼠标已开机连接；鼠标休眠时轻动一下即可恢复读数。",
-                bg=bg, fg=sub, font=("Microsoft YaHei UI", 10), justify=tk.LEFT, pady=14,
-            ).pack(anchor="w")
-            return
+            card_fill = pal["card"]
+            cv.create_image(16, top_y, image=self._round_photo(W - 32, cards_h, card_fill, pal["border"], 14), anchor="nw")
+            cv.create_text(W // 2, top_y + 36, text="暂未读取到设备电量", fill=pal["fg"], font=f_name)
+            cv.create_text(W // 2, top_y + 66, text="确认耳机/鼠标已开机连接；鼠标休眠时轻动一下即可恢复读数", fill=pal["sub"], font=f_sub)
+        else:
+            for idx, it in enumerate(data):
+                y = top_y + idx * (CH + GAP)
+                lvl = it.get("level")
+                col = self.level_color(lvl)
+                c_fill = pal["card_hover"] if hover == f"card_{idx}" else pal["card"]
+                cv.create_image(16, y, image=self._round_photo(W - 32, CH, c_fill, pal["border"], 14), anchor="nw")
 
-        for it in data:
-            lvl = it.get("level")
-            col = self.level_color(lvl)
-            card_bg = "#2E2E2E" if dark else "#F4F6F8"
-            card = tk.Frame(body, bg=card_bg, padx=12, pady=10)
-            card.pack(fill="x", pady=5)
+                # 左侧柔和底色图标徽章
+                badge_col = _blend_hex(c_fill, col, 0.16)
+                cv.create_image(30, y + 24, image=self._round_photo(44, 44, badge_col, None, 12), anchor="nw")
+                cv.create_image(52, y + 46, image=self._icon_photo(it.get("kind", "device"), 25, col), anchor="center")
 
-            icon = self._icon_photo(it.get("kind", "device"), 26, col, crisp=True)
-            self._details_img_refs.append(icon)
-            tk.Label(card, image=icon, bg=card_bg).pack(side="left", padx=(0, 12))
+                # 名称与来源
+                name_txt = self._fit_text(it["name"], f_name, bar_w)
+                cv.create_text(86, y + 22, text=name_txt, anchor="w", fill=pal["fg"], font=f_name)
+                src = str(it.get("source", "") or "自动识别")
+                extras = []
+                if it.get("approx"):
+                    extras.append("4 档估算")
+                if it["name"] in hidden_set:
+                    extras.append("未在任务栏显示")
+                sub_txt = src + ("  ·  " + " · ".join(extras) if extras else "")
+                cv.create_text(86, y + 71, text=self._fit_text(sub_txt, f_sub, bar_w - 56), anchor="w", fill=pal["sub"], font=f_sub)
 
-            mid = tk.Frame(card, bg=card_bg)
-            mid.pack(side="left", fill="x", expand=True)
-            approx = "~" if it.get("approx") else ""
-            state = "充电中" if it.get("charging") else "使用中"
-            extra = " · 已隐藏于任务栏" if it["name"] in hidden_set else ""
-            tk.Label(
-                mid, text=f"{it['name']}  ({state}{extra})", bg=card_bg, fg=fg,
-                font=("Microsoft YaHei UI", 10, "bold"), anchor="w",
-            ).pack(fill="x")
-            bar = tk.Canvas(mid, width=210, height=8, bg=("#3C3C3C" if dark else "#DEE2E6"), highlightthickness=0, bd=0)
-            bar.pack(anchor="w", pady=(6, 4))
-            fw = int(210 * max(0, min(100, lvl or 0)) / 100.0)
-            if fw > 0:
-                bar.create_rectangle(0, 0, max(3, fw), 8, fill=col, outline="")
-            src = str(it.get("source", "") or "自动识别")
-            tk.Label(mid, text=src, bg=card_bg, fg=sub, font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
+                # 圆角渐变进度条
+                cv.create_image(86, y + 45, image=self._bar_photo_cached(bar_w, 7, lvl or 0, col, pal["track"]), anchor="nw")
 
-            txt = f"{approx}{lvl}%" if lvl is not None else "--"
-            tk.Label(
-                card, text=txt, bg=card_bg, fg=col,
-                font=("Segoe UI", 16, "bold"), padx=8,
-            ).pack(side="right")
+                # 右侧大百分比与状态
+                approx = "~" if it.get("approx") else ""
+                pct_txt = f"{approx}{lvl}%" if lvl is not None else "--"
+                cv.create_text(W - 28, y + 26, text=pct_txt, anchor="e", fill=col, font=f_pct)
+                st_txt = "充电中" if it.get("charging") else "使用中"
+                st_fill = pal["accent"] if it.get("charging") else pal["sub"]
+                cv.create_text(W - 28, y + 71, text=st_txt, anchor="e", fill=st_fill, font=f_sub)
+
+        # 底部：自动刷新滑块开关 + 操作按钮
+        off_track = "#B9C3D4" if not self.is_dark() else "#4C566B"
+        cv.create_image(22, fy + 13, image=self._switch_photo(36, 20, pal["accent"], off_track, auto_on), anchor="nw")
+        cv.create_text(66, fy + 23, text="自动刷新", anchor="w", fill=pal["fg"], font=f_body)
+        sub_hint = f"每 {self.cfg.get('refresh_sec', 20)} 秒" if auto_on else "已暂停后台读取"
+        cv.create_text(128, fy + 23, text=sub_hint, anchor="w", fill=pal["sub"], font=f_sub)
+        self._details_hot.append((18, fy + 7, 235, fy + 39, "switch"))
+
+        # 立即刷新按钮
+        rb_x1, rb_x0 = W - 98, W - 194
+        r_hover = hover == "refresh"
+        r_fill = pal["accent_hover"] if (r_hover and not self._details_refreshing) else pal["accent"]
+        cv.create_image(rb_x0, fy + 7, image=self._round_photo(96, 32, r_fill, None, 10), anchor="nw")
+        cv.create_text((rb_x0 + rb_x1) / 2, fy + 23, text="读取中…" if self._details_refreshing else "立即刷新", fill=pal["accent_fg"], font=f_body)
+        self._details_hot.append((rb_x0, fy + 5, rb_x1, fy + 41, "refresh"))
+
+        # 关闭按钮
+        cb_x0, cb_x1 = W - 88, W - 22
+        cb_fill = pal["btn_hover"] if hover == "closebtn" else pal["btn"]
+        cv.create_image(cb_x0, fy + 7, image=self._round_photo(cb_x1 - cb_x0, 32, cb_fill, None, 10), anchor="nw")
+        cv.create_text((cb_x0 + cb_x1) / 2, fy + 23, text="关闭", fill=pal["fg"], font=f_body)
+        self._details_hot.append((cb_x0, fy + 5, cb_x1, fy + 41, "closebtn"))
+
+        win.geometry(f"{W}x{H}")
+        refs.clear()
+        self._position_details_window(win)
 
     # ----- Threads -----
     def _reader_loop(self):
@@ -1760,6 +2077,7 @@ class BatteryWidget:
                 if kind == "data":
                     items, ts = payload
                     self._last_update_ts = ts
+                    self._details_refreshing = False
                     with self.data_lock:
                         self.data = items
                     self.draw()
