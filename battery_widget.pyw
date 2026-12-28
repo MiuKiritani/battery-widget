@@ -13,6 +13,7 @@
 import ctypes
 import ctypes.wintypes as w
 import json
+import math
 import os
 import queue
 import re
@@ -28,7 +29,7 @@ import faulthandler
 import traceback as _traceback
 from ctypes import POINTER, byref, c_void_p, sizeof, Structure
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
     # 打包成 exe 后写入用户目录，避免安装目录不可写或临时解压目录被清理
@@ -1189,6 +1190,145 @@ def _render_hw_header_badge(px, bg_hex="#4AC24F"):
     return im.resize((int(round(px)), int(round(px))), Image.LANCZOS)
 
 
+# ---------------- Refined Line-Style Taskbar Icon Rendering ----------------
+
+def _render_line_device_icon(kind, px, color_hex):
+    """轻盈细线条设备图标：10x 超采样轮廓线，LANCZOS 抗锯齿边缘，纯白线色填充保证色彩纯正。"""
+    from PIL import Image, ImageDraw
+    S = 24 * 10
+    im = Image.new("L", (S, S), 0)
+    d = ImageDraw.Draw(im)
+    u = S / 24.0
+    lw = int(round(1.62 * u))
+    lw_thin = int(round(1.45 * u))
+
+    def rr(b, r, w=lw):
+        d.rounded_rectangle([b[0] * u, b[1] * u, b[2] * u, b[3] * u], radius=r * u, outline=255, width=w)
+
+    if kind == "headset":
+        d.arc([3.6 * u, 2.2 * u, 20.4 * u, 19.0 * u], start=180, end=360, fill=255, width=lw)
+        rr([3.0, 10.6, 7.8, 20.2], 2.1)
+        rr([16.2, 10.6, 21.0, 20.2], 2.1)
+    elif kind == "mouse":
+        rr([7.0, 2.2, 17.0, 21.8], 5.0)
+        rr([11.0, 5.2, 13.0, 9.0], 0.9, w=int(1.2 * u))
+    elif kind == "keyboard":
+        rr([2.0, 5.6, 22.0, 18.4], 3.0)
+        for kx in (5.2, 9.3, 13.4, 17.5):
+            d.rounded_rectangle([kx * u, 8.3 * u, (kx + 1.5) * u, 9.8 * u], radius=0.3 * u, fill=255)
+        d.rounded_rectangle([7.0 * u, 13.4 * u, 17.0 * u, 14.9 * u], radius=0.3 * u, fill=255)
+    elif kind == "watch":
+        rr([5.6, 5.4, 18.4, 18.6], 4.0)
+        d.polygon([(8.4 * u, 5.4 * u), (9.0 * u, 2.4 * u), (15.0 * u, 2.4 * u), (15.6 * u, 5.4 * u)], outline=255, width=lw_thin)
+        d.polygon([(8.4 * u, 18.6 * u), (9.0 * u, 21.6 * u), (15.0 * u, 21.6 * u), (15.6 * u, 18.6 * u)], outline=255, width=lw_thin)
+    elif kind == "gamepad":
+        # 圆润手柄外轮廓 + 十字键 + 动作圆点
+        d.rounded_rectangle([2.0 * u, 6.0 * u, 22.0 * u, 17.8 * u], radius=5.2 * u, outline=255, width=lw)
+        d.line([(6.0 * u, 11.9 * u), (9.8 * u, 11.9 * u)], fill=255, width=lw_thin)
+        d.line([(7.9 * u, 10.0 * u), (7.9 * u, 13.8 * u)], fill=255, width=lw_thin)
+        for bx, by in ((15.6, 10.6), (18.0, 13.2)):
+            r = 0.95 * u
+            d.ellipse([bx * u - r, by * u - r, bx * u + r, by * u + r], outline=255, width=int(1.1 * u))
+    elif kind == "phone":
+        rr([6.0, 2.0, 18.0, 22.0], 3.0)
+        d.line([(10.0 * u, 5.0 * u), (14.0 * u, 5.0 * u)], fill=255, width=lw_thin)
+        d.line([(10.0 * u, 19.2 * u), (14.0 * u, 19.2 * u)], fill=255, width=lw_thin)
+    else:
+        rr([5.6, 2.4, 18.4, 21.6], 4.0)
+        d.line([(9.0 * u, 6.4 * u), (15.0 * u, 6.4 * u)], fill=255, width=lw_thin)
+        r = 1.0 * u
+        d.ellipse([12 * u - r, 17.4 * u - r, 12 * u + r, 17.4 * u + r], outline=255, width=int(1.2 * u))
+
+    small_m = im.resize((int(px), int(px)), Image.LANCZOS)
+    out = Image.new("RGBA", (int(px), int(px)), (0, 0, 0, 0))
+    out.paste(_rgba(color_hex), (0, 0, int(px), int(px)), small_m)
+    return out
+
+
+_ULW_STRUCTS_READY = False
+
+def _ensure_ulw_types():
+    global _ULW_STRUCTS_READY
+    import ctypes.wintypes as wt
+    u, g = user32, ctypes.windll.gdi32
+    if not _ULW_STRUCTS_READY:
+        class _BMIH(ctypes.Structure):
+            _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                        ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                        ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                        ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+        class _BMI(ctypes.Structure):
+            _fields_ = [("bmiHeader", _BMIH), ("bmiColors", wt.DWORD * 3)]
+        class _BLEND(ctypes.Structure):
+            _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                        ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+        _ensure_ulw_types.BMI = _BMI
+        _ensure_ulw_types.BLEND = _BLEND
+        u.GetDC.argtypes = [wt.HWND]
+        u.GetDC.restype = wt.HDC
+        u.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        u.ReleaseDC.restype = ctypes.c_int
+        u.UpdateLayeredWindow.argtypes = [wt.HWND, wt.HDC, ctypes.c_void_p, ctypes.c_void_p, wt.HDC, ctypes.c_void_p, wt.COLORREF, ctypes.c_void_p, wt.DWORD]
+        u.UpdateLayeredWindow.restype = wt.BOOL
+        g.CreateCompatibleDC.argtypes = [wt.HDC]
+        g.CreateCompatibleDC.restype = wt.HDC
+        g.CreateDIBSection.argtypes = [wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD]
+        g.CreateDIBSection.restype = wt.HBITMAP
+        g.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+        g.SelectObject.restype = wt.HGDIOBJ
+        g.DeleteObject.argtypes = [wt.HGDIOBJ]
+        g.DeleteObject.restype = wt.BOOL
+        g.DeleteDC.argtypes = [wt.HDC]
+        g.DeleteDC.restype = wt.BOOL
+        _ULW_STRUCTS_READY = True
+    return _ensure_ulw_types.BMI, _ensure_ulw_types.BLEND
+
+
+def push_ulw_rgba(hwnd, im, x, y):
+    """用 UpdateLayeredWindow 把预乘 Alpha 的 RGBA 图推送到分层窗口（真正的逐像素半透明）。"""
+    from PIL import Image, ImageChops
+    BMI, BLEND = _ensure_ulw_types()
+    w, h = im.size
+    r, g, b, a = im.split()
+    bgra = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(g, a), ImageChops.multiply(r, a), a))
+    bgra_flip = bgra.transpose(Image.FLIP_TOP_BOTTOM)
+    data = bgra_flip.tobytes()
+
+    u, g = user32, ctypes.windll.gdi32
+    hdc_screen = u.GetDC(None)
+    hdc_mem = g.CreateCompatibleDC(hdc_screen)
+    bmi = BMI()
+    bmi.bmiHeader.biSize = ctypes.sizeof(bmi.bmiHeader)
+    bmi.bmiHeader.biWidth = w
+    bmi.bmiHeader.biHeight = h
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    bmi.bmiHeader.biCompression = 0
+    ppv = ctypes.c_void_p()
+    hbmp = g.CreateDIBSection(hdc_screen, ctypes.byref(bmi), 0, ctypes.byref(ppv), None, 0)
+    old = None
+    try:
+        ctypes.memmove(ppv, data, len(data))
+        old = g.SelectObject(hdc_mem, hbmp)
+        pt_dst = ctypes.wintypes.POINT(int(x), int(y))
+        sz = ctypes.wintypes.SIZE(w, h)
+        pt_src = ctypes.wintypes.POINT(0, 0)
+        blend = BLEND(0, 0, 255, 1)
+        ok = u.UpdateLayeredWindow(hwnd, hdc_screen, ctypes.byref(pt_dst), ctypes.byref(sz),
+                                   hdc_mem, ctypes.byref(pt_src), 0, ctypes.byref(blend), 2)
+        if not ok:
+            raise OSError("UpdateLayeredWindow failed err=%s" % ctypes.GetLastError())
+    finally:
+        if old is not None:
+            g.SelectObject(hdc_mem, old)
+        g.DeleteObject(hbmp)
+        g.DeleteDC(hdc_mem)
+        u.ReleaseDC(None, hdc_screen)
+
+
+
+
+
 # ---------------- Main Widget ----------------
 class BatteryWidget:
     HEIGHT = 28
@@ -1220,8 +1360,13 @@ class BatteryWidget:
         self.root.attributes("-topmost", True)
         self._canvas_bg = self.TRANSPARENT_BG
         self.root.configure(bg=self._canvas_bg)
+        self._ulw_active = False
+        self._ulw_img = None
+        self._ulw_failed = False
+        self._glass_pil_cache = {}
         try:
-            self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_BG)
+            if self.view_mode() != "icons":
+                self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_BG)
             self._use_layered_transparent = True
         except Exception:
             self._use_layered_transparent = False
@@ -1373,7 +1518,7 @@ class BatteryWidget:
 
     def _item_width(self, item):
         if self.view_mode() == "icons":
-            return 30
+            return 32
         if self.view_mode() == "compact":
             return 28
         lvl = item["level"]
@@ -1388,7 +1533,7 @@ class BatteryWidget:
     def _calc_width(self):
         items = self._visible_items()
         if not items:
-            return 30 if self.view_mode() != "pill" else 102
+            return 32 if self.view_mode() != "pill" else 102
         extra = 0 if self.view_mode() == "icons" else 6
         return sum(self._item_width(it) for it in items) + extra
 
@@ -1401,7 +1546,7 @@ class BatteryWidget:
 
     def _apply_position(self, initial=False):
         mp = self.cfg.get("manual_pos")
-        if mp:
+        if isinstance(mp, (list, tuple)) and len(mp) >= 2:
             self._move_window(int(mp[0]), int(mp[1]))
         else:
             x, y = self._get_taskbar_snap_pos()
@@ -1432,12 +1577,19 @@ class BatteryWidget:
     def _reposition_loop(self):
         if self.stop_event.is_set():
             return
-        if not self.cfg.get("manual_pos") and not self._drag.get("active"):
+        if not (isinstance(self.cfg.get("manual_pos"), (list, tuple)) and len(self.cfg.get("manual_pos")) >= 2) and not self._drag.get("active"):
             x, y = self._get_taskbar_snap_pos()
             r = RECT()
             user32.GetWindowRect(c_void_p(self.hwnd), byref(r))
             if abs(r.left - x) > 2 or abs(r.top - y) > 2 or abs((r.right - r.left) - self._calc_width()) > 2:
                 self._move_window(x, y)
+        if self._ulw_active and self._ulw_img is not None:
+            try:
+                rr = RECT()
+                user32.GetWindowRect(c_void_p(self.hwnd), byref(rr))
+                push_ulw_rgba(self.hwnd, self._ulw_img, rr.left, rr.top)
+            except Exception:
+                pass
         self.root.after(2500, self._reposition_loop)
 
     # ----- Drawing icons -----
@@ -1458,67 +1610,116 @@ class BatteryWidget:
             self._icon_cache[key] = ImageTk.PhotoImage(im)
         return self._icon_cache[key]
 
+    def _line_icon_color(self, item, dark, hovered=False):
+        """细线条图标配色：平时深炭灰(浅任务栏)/柔白(深任务栏)，充电华为绿，低电量红。"""
+        lvl = item.get("level")
+        if item.get("charging"):
+            return "#35C76E" if dark else "#24B35E"
+        if lvl is not None and lvl <= 20:
+            return "#FF6670" if dark else "#EA4752"
+        if hovered:
+            return "#FFFFFF" if dark else "#15191F"
+        return "#E6EAF2" if dark else "#363C46"
+
+    def _line_icon_pil(self, kind, px, color_hex):
+        key = ("line_ico", kind, int(px), color_hex)
+        im = self._glass_pil_cache.get(key) if hasattr(self, "_glass_pil_cache") else None
+        if im is None:
+            im = _render_line_device_icon(kind, int(px), color_hex)
+            if not hasattr(self, "_glass_pil_cache"):
+                self._glass_pil_cache = {}
+            if len(self._glass_pil_cache) > 96:
+                self._glass_pil_cache.clear()
+            self._glass_pil_cache[key] = im
+        return im
+
+    def _line_slot_pil(self, item, sw, h_px, dark, hovered=False, icon_px=21):
+        from PIL import Image
+        col = self._line_icon_color(item, dark, hovered)
+        out = Image.new("RGBA", (int(sw), int(h_px)), (0, 0, 0, 0))
+        ico = self._line_icon_pil(item.get("kind", "device"), icon_px, col)
+        out.alpha_composite(ico, ((int(sw) - icon_px) // 2, (int(h_px) - icon_px) // 2 - 1))
+        return out
+
+    def _disable_ulw(self):
+        try:
+            GWL_EXSTYLE = -20
+            ex = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex & ~0x00080000)
+            user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020)
+            self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_BG)
+        except Exception:
+            pass
+        self._ulw_active = False
+
+    def _draw_ulw_icons(self, items, w_px, h_px, dark):
+        """逐像素 Alpha 绘制轻盈细线图标（边缘平滑抗锯齿，纯透明背景无底板）。"""
+        from PIL import Image
+        self._ulw_active = True
+        bg_now = self.TRANSPARENT_BG
+        self._canvas_bg = bg_now
+        self.canvas.delete("all")
+        self.canvas.configure(bg=bg_now, width=w_px, height=h_px)
+        self.root.configure(bg=bg_now)
+
+        mp = self.cfg.get("manual_pos")
+        if isinstance(mp, (list, tuple)) and len(mp) >= 2:
+            x, y = int(mp[0]), int(mp[1])
+        else:
+            x, y = self._get_taskbar_snap_pos()
+
+        self.root.geometry(f"{w_px}x{h_px}+{int(x)}+{int(y)}")
+        self.root.update_idletasks()
+        GWL_EXSTYLE = -20
+        ex = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+        if not (ex & 0x00080000):
+            user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | 0x00080000)
+        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, int(x), int(y), 0, 0, 0x0001 | 0x0010 | 0x0040)
+
+        strip = Image.new("RGBA", (int(w_px), int(h_px)), (0, 0, 0, 0))
+        self._slot_bounds = []
+        if not items:
+            empty_col = "#E6EAF2" if dark else "#363C46"
+            ico = self._line_icon_pil("device", 21, empty_col)
+            strip.alpha_composite(ico, ((int(w_px) - 21) // 2, (int(h_px) - 21) // 2 - 1))
+        else:
+            cur_x = 0
+            for idx, it in enumerate(items):
+                sw = self._item_width(it)
+                self._slot_bounds.append((cur_x, cur_x + sw, it))
+                slot_im = self._line_slot_pil(it, sw, h_px, dark, hovered=(self._hover_idx == idx), icon_px=21)
+                strip.alpha_composite(slot_im, (int(cur_x), 0))
+                cur_x += sw
+
+        push_ulw_rgba(self.hwnd, strip, int(x), int(y))
+        self._ulw_img = strip
+
+    def _update_tray_tip(self, items):
+        if self.tray_icon is not None:
+            try:
+                parts = [f"{it['name']} {it['level']}%" for it in items[:4]]
+                tip = " | ".join(parts) if parts else "未检测到电量设备"
+                self.tray_icon.title = tip[:63]
+            except Exception:
+                pass
+
     def taskbar_mono_color(self):
         """鸿蒙状态栏风格统一单色：深色任务栏用柔白，浅色任务栏用深炭灰。"""
         return "#DFE3EA" if self.is_dark() else "#2E3238"
 
     def _slot_photo(self, item, sw, h_px, col, key_bg, hovered=False):
-        """华为/鸿蒙状态栏风任务栏图标：统一单色设备图标，充电显示小巧绿色闪电角标，低电量显示红点。
-
-        采用掩膜合成（先对各形状 alpha 掩膜超采样缩小+二值化，再填纯纯色）：
-        每个不透明像素都是 100% 纯正目标色，不会和透明黑/键色混出暗边或紫边。
-        """
-        from PIL import ImageTk, Image, ImageDraw, ImageChops
-        lvl = item.get("level")
-        low = (not item.get("charging")) and (lvl is not None and lvl <= 20)
-        charging = bool(item.get("charging"))
+        """非 ULW 回退：细线图标二值化到透明键色。"""
+        from PIL import ImageTk, Image
         dark = self.is_dark()
-        key = ("hm_slot2", item.get("kind"), sw, h_px, col, key_bg, charging, low, bool(hovered), dark)
+        key = ("line_slot_ck", item.get("kind"), sw, h_px, col, key_bg, item.get("charging"), item.get("level"), bool(hovered), dark)
         if key not in self._icon_cache:
-            k = 4
-            W, H = int(sw) * k, int(h_px) * k
-            icon_col = _blend_hex(col, "#FFFFFF" if dark else "#000000", 0.18) if hovered else col
-
-            # 1. 设备主体 alpha 掩膜
-            icon_px = 20
-            ico = _render_device_icon(item.get("kind", "device"), icon_px, icon_col, out_px=icon_px * k)
-            m_icon_big = Image.new("L", (W, H), 0)
-            ix = int(round((W - ico.width) / 2))
-            iy = int(round((H - ico.height) / 2)) - int(round(0.5 * k))
-            m_icon_big.paste(ico.getchannel("A"), (max(0, ix), max(0, iy)))
-            m_icon = m_icon_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 132 else 0)
-
-            # 2. 角标掩膜与隔离环掩膜
-            m_halo = Image.new("L", (int(sw), int(h_px)), 0)
-            m_badge = Image.new("L", (int(sw), int(h_px)), 0)
-            bcol = "#45D16C"
-            if charging or low:
-                hb_big = Image.new("L", (W, H), 0)
-                hd = ImageDraw.Draw(hb_big)
-                bb_big = Image.new("L", (W, H), 0)
-                bd = ImageDraw.Draw(bb_big)
-                bx, by = (W - 7.0 * k), (H - 7.4 * k)
-                halo_r = (5.5 if charging else 4.9) * k
-                hd.ellipse([bx - halo_r, by - halo_r, bx + halo_r, by + halo_r], fill=255)
-                if charging:
-                    bcol = "#46D46E" if dark else "#2CAE44"
-                    br = 4.3 * k
-                    pts = [(0.56, 0.04), (0.17, 0.54), (0.44, 0.54), (0.35, 0.96), (0.83, 0.44), (0.54, 0.44)]
-                    bd.polygon([(bx - br + x * 2 * br, by - br + y * 2 * br) for x, y in pts], fill=255)
-                else:
-                    bcol = "#FA5151"
-                    rr_ = 2.8 * k
-                    bd.ellipse([bx - rr_, by - rr_, bx + rr_, by + rr_], fill=255)
-                m_halo = hb_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 128 else 0)
-                m_badge = bb_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 128 else 0)
-
-            # 3. 组合掩膜并填纯纯色，背景填透明键色
-            body_mask = ImageChops.subtract(m_icon, m_halo)
-            out = Image.new("RGBA", (int(sw), int(h_px)), _rgba(key_bg))
-            out.paste(_rgba(icon_col), (0, 0, int(sw), int(h_px)), body_mask)
-            if charging or low:
-                out.paste(_rgba(bcol), (0, 0, int(sw), int(h_px)), m_badge)
-            self._icon_cache[key] = ImageTk.PhotoImage(out)
+            im = self._line_slot_pil(item, sw, h_px, dark, hovered=hovered, icon_px=21)
+            r, g, b, a = im.split()
+            a = a.point(lambda v: 255 if v >= 110 else 0)
+            im = Image.merge("RGBA", (r, g, b, a))
+            bg = Image.new("RGBA", im.size, _rgba(key_bg))
+            bg.paste(im, (0, 0), im)
+            self._icon_cache[key] = ImageTk.PhotoImage(bg)
         return self._icon_cache[key]
 
     def _pill_photo(self, w_px, h_px):
@@ -1541,6 +1742,26 @@ class BatteryWidget:
         w_px = self._calc_width()
         h_px = self.cur_h()
         mode = self.view_mode()
+        if mode == "icons" and not self._ulw_failed:
+            try:
+                self._draw_ulw_icons(items, w_px, h_px, dark)
+                self._update_tray_tip(items)
+                return
+            except Exception as _ulw_err:
+                self._ulw_failed = True
+                self._ulw_active = False
+                try:
+                    diag_log("ULW liquid glass fallback to colorkey: %r" % (_ulw_err,))
+                except Exception:
+                    pass
+        elif self._ulw_active:
+            self._disable_ulw()
+            if self._use_layered_transparent:
+                try:
+                    self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_BG)
+                except Exception:
+                    pass
+
         # 纯透明键色：任务栏是半透明毛玻璃壁纸时也不会因底色误差留下彩色描边
         bg_now = self.TRANSPARENT_BG if self._use_layered_transparent else self._sample_taskbar_bg()
         if self._use_layered_transparent:
@@ -1552,7 +1773,7 @@ class BatteryWidget:
         self.root.configure(bg=bg_now)
         self.canvas.configure(bg=bg_now, width=w_px, height=h_px)
 
-        if not self.cfg.get("manual_pos"):
+        if not (isinstance(self.cfg.get("manual_pos"), (list, tuple)) and len(self.cfg.get("manual_pos")) >= 2):
             x, y = self._get_taskbar_snap_pos()
             r = RECT()
             user32.GetWindowRect(c_void_p(self.hwnd), byref(r))
@@ -1582,7 +1803,7 @@ class BatteryWidget:
                 if mode == "icons":
                     self.canvas.create_image(
                         cur_x, 0, anchor="nw",
-                        image=self._slot_photo(item, sw, h_px, self.taskbar_mono_color(), bg_now, hovered=(self._hover_idx == idx)),
+                        image=self._slot_photo(item, sw, h_px, self._line_icon_color(item, dark, self._hover_idx == idx), bg_now, hovered=(self._hover_idx == idx)),
                     )
                 elif mode == "compact":
                     cx = cur_x + sw / 2
@@ -2254,7 +2475,7 @@ class BatteryWidget:
                 cv.create_image(row_cx, ring_cy,
                                 image=self._ring_photo_cached(ring_d, ring_s, lvl, col, hp["track"]),
                                 anchor="center")
-                # 圆环中心深色设备图标
+                # 圆环中心简洁深色设备图标（不套方盒，干净通透）
                 cv.create_image(row_cx, ring_cy,
                                 image=self._icon_photo(it.get("kind", "device"), 26, hp["icon_dark"]),
                                 anchor="center")
@@ -2277,7 +2498,7 @@ class BatteryWidget:
                 r_top = top_y + 6 + idx * row_h
                 cy = r_top + row_h / 2
                 lvl = it.get("level")
-                # 深色剪影设备图标
+                # 简洁深色设备剪影（与华为悬浮卡片一致）
                 cv.create_image(x_left_icon, cy,
                                 image=self._icon_photo(it.get("kind", "device"), 24, hp["icon_dark"]),
                                 anchor="center")

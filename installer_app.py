@@ -17,7 +17,7 @@ import winreg
 INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "BatteryWidget")
 APP_EXE_NAME = "BatteryWidget.exe"
 APP_CN_NAME = "电量助手"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 UNINST_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryWidget"
 
