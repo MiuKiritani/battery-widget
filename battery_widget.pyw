@@ -113,6 +113,7 @@ DEFAULT_CONFIG = {
     "manual_pos": None,
     "hidden_names": [],       # 用户取消勾选不显示的设备名称
     "start_with_windows": False,
+    "details_style": "list",  # list = 华为设备列表卡片, ring = 华为圆环电量卡片
 }
 
 
@@ -314,6 +315,10 @@ def guess_kind(text):
         return "gamepad"
     if re.search(r"(headphone|headset|earbud|airpod|beats|ikf|edifier|漫步者|花再|耳机|耳麦|buds|cloud|arctis|inzone|lightSpeed|sound|audio)", t):
         return "headset"
+    if re.search(r"(watch|band|手环|手表|gt[ _-]?\d|watch gt)", t):
+        return "watch"
+    if re.search(r"(phone|iphone|手机|pura|mate\s?\d|redmi|honor|magic\s?\d)", t):
+        return "phone"
     return "device"
 
 
@@ -956,11 +961,21 @@ def _render_device_icon(kind, px, color_hex):
         for bx, by in ((15.6, 9.9), (17.7, 12.0)):
             r = 0.98 * u
             d.ellipse([bx * u - r, by * u - r, bx * u + r, by * u + r], fill=cut)
+    elif kind == "phone":
+        rr([5.8, 1.8, 18.2, 22.2], 3.2, fill=col)
+        rr([9.3, 4.0, 14.7, 5.2], 0.55, fill=cut)
+        rr([10.2, 19.6, 13.8, 20.5], 0.45, fill=cut)
+    elif kind == "watch":
+        # 表带 + 圆角表壳
+        rr([8.2, 1.2, 15.8, 22.8], 2.0, fill=col)
+        rr([5.4, 5.6, 18.6, 18.4], 3.4, fill=col)
+        rr([7.6, 7.8, 16.4, 16.2], 2.0, fill=cut)
     else:
-        rr([2.2, 6.0, 19.2, 18.0], 2.8, fill=col)
-        rr([19.4, 9.2, 21.8, 14.8], 1.1, fill=col)
-        # 内部电量格镂空负空间
-        rr([4.8, 8.7, 15.6, 15.3], 1.3, fill=cut)
+        # 通用智能设备（手环/充电仓/随身设备）：竖向圆角机身 + 指示灯镂空，不再用电池剪影
+        rr([5.6, 2.4, 18.4, 21.6], 3.8, fill=col)
+        rr([8.6, 5.6, 15.4, 7.0], 0.7, fill=cut)
+        r = 1.05 * u
+        d.ellipse([12 * u - r, 17.6 * u - r, 12 * u + r, 17.6 * u + r], fill=cut)
 
     return im.resize((px, px), Image.LANCZOS)
 
@@ -1055,6 +1070,123 @@ def _render_switch(w_px, h_px, on_hex, off_hex, is_on):
     kr = d_knob / 2.0
     d.ellipse([cx - kr, H * s / 2.0 - kr, cx + kr, H * s / 2.0 + kr], fill=(255, 255, 255, 255), outline=(0, 0, 0, 40) if not is_on else None, width=max(1, int(s * 0.6)))
     return im.resize((W, H), Image.LANCZOS)
+
+
+def _render_hw_battery(w_px, h_px, pct, fill_hex, outline_hex="#2E3136"):
+    """华为卡片右侧的小电池图标：深色圆角描边 + 内部左侧绿色实填 + 右侧正极小凸头。"""
+    from PIL import Image, ImageDraw
+    s = 6
+    W, H = int(round(w_px)), int(round(h_px))
+    im = Image.new("RGBA", (W * s, H * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    bw = W * s * 0.86  # 电池主体宽度（右侧留给凸头）
+    lw = max(2, int(round(1.15 * s)))
+    rad = 3.2 * s
+    d.rounded_rectangle(
+        [lw / 2, lw / 2, bw - lw / 2, H * s - lw / 2],
+        radius=rad, fill=(255, 255, 255, 255), outline=_rgba(outline_hex), width=lw,
+    )
+    # 右侧正极凸头
+    nub_h = H * s * 0.40
+    d.rounded_rectangle(
+        [bw + 0.8 * s, (H * s - nub_h) / 2.0, W * s - 1, (H * s + nub_h) / 2.0],
+        radius=0.9 * s, fill=_rgba(outline_hex),
+    )
+    # 内部电量填充
+    p = max(0.0, min(100.0, float(pct if pct is not None else 0)))
+    inner_x0 = lw + 1.1 * s
+    inner_x1_max = bw - lw - 1.1 * s
+    inner_y0 = lw + 1.1 * s
+    inner_y1 = H * s - lw - 1.1 * s
+    if p > 0 and inner_x1_max > inner_x0:
+        fw = max((inner_y1 - inner_y0) * 0.8, (inner_x1_max - inner_x0) * p / 100.0)
+        fw = min(fw, inner_x1_max - inner_x0)
+        d.rounded_rectangle(
+            [inner_x0, inner_y0, inner_x0 + fw, inner_y1],
+            radius=1.5 * s, fill=_rgba(fill_hex),
+        )
+    return im.resize((W, H), Image.LANCZOS)
+
+
+def _render_ring_photo(size_px, stroke_px, pct, ring_hex, track_hex):
+    """圆角端点的圆环进度条（华为“设备电量”圆环风格）。"""
+    from PIL import Image, ImageDraw
+    import math
+    s = 4
+    S = int(round(size_px)) * s
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    sw = stroke_px * s
+    r_outer = S / 2.0 - 1 * s
+    cx = cy = S / 2.0
+    r_mid = r_outer - sw / 2.0
+    box = [cx - r_mid, cy - r_mid, cx + r_mid, cy + r_mid]
+    # 底轨：整圆
+    d.ellipse([cx - r_mid - sw / 2, cy - r_mid - sw / 2, cx + r_mid + sw / 2, cy + r_mid + sw / 2],
+              outline=_rgba(track_hex), width=int(round(sw)))
+    p = max(0.0, min(100.0, float(pct if pct is not None else 0)))
+    if p > 0:
+        col = _rgba(ring_hex)
+        end_deg = -90.0 + 360.0 * p / 100.0
+        if p >= 99.95:
+            d.ellipse([cx - r_mid - sw / 2, cy - r_mid - sw / 2, cx + r_mid + sw / 2, cy + r_mid + sw / 2],
+                      outline=col, width=int(round(sw)))
+        else:
+            d.arc(box, start=-90.0, end=end_deg, fill=col, width=int(round(sw)))
+        # 两端补圆头
+        cap_r = sw / 2.0
+        for ang in (-90.0, end_deg):
+            a = math.radians(ang)
+            px, py = cx + r_mid * math.cos(a), cy + r_mid * math.sin(a)
+            d.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=col)
+    return im.resize((int(round(size_px)), int(round(size_px))), Image.LANCZOS)
+
+
+def _render_refresh_icon(px, color_hex):
+    """圆角线条的刷新箭头图标（开口朝右上，箭头落在弧线末端）。"""
+    from PIL import Image, ImageDraw
+    import math
+    s = 6
+    S = int(round(px)) * s
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    col = _rgba(color_hex)
+    cx = cy = S / 2.0
+    r = S * 0.31
+    sw = max(2, int(round(S * 0.10)))
+    # PIL 角度：0° 在 3 点钟，90° 在 6 点钟，顺时针递增；缺口留在顶部
+    start_a, end_a = 310.0, 210.0
+    d.arc([cx - r, cy - r, cx + r, cy + r], start=start_a, end=end_a, fill=col, width=sw)
+    a0 = math.radians(start_a)
+    sx, sy = cx + r * math.cos(a0), cy + r * math.sin(a0)
+    d.ellipse([sx - sw / 2, sy - sw / 2, sx + sw / 2, sy + sw / 2], fill=col)
+    a1 = math.radians(end_a)
+    ex, ey = cx + r * math.cos(a1), cy + r * math.sin(a1)
+    tx, ty = -math.sin(a1), math.cos(a1)
+    nx, ny = math.cos(a1), math.sin(a1)
+    tip = (ex + tx * sw * 2.5, ey + ty * sw * 2.5)
+    b1 = (ex + nx * sw * 1.7, ey + ny * sw * 1.7)
+    b2 = (ex - nx * sw * 1.7, ey - ny * sw * 1.7)
+    d.polygon([tip, b1, b2], fill=col)
+    return im.resize((int(round(px)), int(round(px))), Image.LANCZOS)
+
+
+def _render_hw_header_badge(px, bg_hex="#4AC24F"):
+    """华为卡片左上角绿色圆角方块 + 白色小电池图标。"""
+    from PIL import Image, ImageDraw
+    s = 6
+    S = int(round(px)) * s
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, S - 1, S - 1], radius=S * 0.28, fill=_rgba(bg_hex))
+    white = (255, 255, 255, 255)
+    # 白色电池主体（横放）
+    bx0, by0, bx1, by1 = S * 0.20, S * 0.32, S * 0.73, S * 0.68
+    d.rounded_rectangle([bx0, by0, bx1, by1], radius=S * 0.08, outline=white, width=max(2, int(S * 0.075)))
+    d.rounded_rectangle([bx1 + S * 0.035, S * 0.42, S * 0.83, S * 0.58], radius=S * 0.03, fill=white)
+    # 内部电量条
+    d.rounded_rectangle([bx0 + S * 0.09, by0 + S * 0.09, bx0 + S * 0.36, by1 - S * 0.09], radius=S * 0.03, fill=white)
+    return im.resize((int(round(px)), int(round(px))), Image.LANCZOS)
 
 
 # ---------------- Main Widget ----------------
@@ -1741,17 +1873,18 @@ class BatteryWidget:
                 pass
 
         pal = self._ui_palette()
+        win_bg = self._hw_palette()["win_bg"]
         win = tk.Toplevel(self.root)
         win.title("电量助手 - 设备电量")
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.resizable(False, False)
-        win.configure(bg=pal["win"])
+        win.configure(bg=win_bg)
         win.protocol("WM_DELETE_WINDOW", self._close_details)
         win.bind("<Escape>", lambda _e: self._close_details())
         win.bind("<FocusOut>", lambda _e: None)
 
-        cv = tk.Canvas(win, bg=pal["win"], highlightthickness=0, bd=0, width=448, height=360)
+        cv = tk.Canvas(win, bg=win_bg, highlightthickness=0, bd=0, width=440, height=360)
         cv.pack(fill="both", expand=True)
         cv.bind("<Motion>", self._details_on_motion)
         cv.bind("<Leave>", self._details_on_leave)
@@ -1824,7 +1957,15 @@ class BatteryWidget:
         if action == "switch":
             self._set_auto_refresh(not self._auto_refresh_enabled())
             return
-        if self._details_win is not None and e.y < 78:
+        if action in ("seg_list", "seg_ring"):
+            self.cfg["details_style"] = "list" if action == "seg_list" else "ring"
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
+            self._render_details_body()
+            return
+        if self._details_win is not None and e.y < 68:
             outer = user32.GetParent(self._details_win.winfo_id()) or self._details_win.winfo_id()
             r = RECT()
             user32.GetWindowRect(c_void_p(outer), byref(r))
@@ -1880,7 +2021,7 @@ class BatteryWidget:
                 return
             win.update_idletasks()
             outer = user32.GetParent(win.winfo_id()) or win.winfo_id()
-            ww = int(getattr(win, "_req_w", 448))
+            ww = int(getattr(win, "_req_w", 440))
             wh = int(getattr(win, "_req_h", 360))
             r = RECT()
             user32.GetWindowRect(c_void_p(self.hwnd), byref(r))
@@ -1899,6 +2040,48 @@ class BatteryWidget:
         except Exception:
             diag_log("_position_details_window error", exc_info=True)
 
+    def _hw_palette(self):
+        """华为“设备电量”卡片浅色配色（纯白大圆角卡片 + 浅灰底 + 华为绿）。"""
+        return {
+            "win_bg": "#F2F3F5",
+            "card": "#FFFFFF",
+            "card_hover": "#F7F8FA",
+            "fg": "#1D2129",
+            "icon_dark": "#2B2E33",
+            "sub": "#8C919B",
+            "divider": "#F0F1F4",
+            "green": "#4AC24F",
+            "green_dark": "#35A13A",
+            "green_hover": "#3EB647",
+            "red": "#FA5151",
+            "track": "#ECEEF2",
+            "seg_track": "#E4E6EB",
+            "icon_hover_bg": "#E5E7EC",
+            "btn_gray": "#E6E8ED",
+            "btn_gray_hover": "#DADCE2",
+        }
+
+    def _hw_batt_photo(self, lvl, fill_hex):
+        from PIL import ImageTk
+        key = ("hw_batt", int(lvl) if lvl is not None else -1, fill_hex)
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_hw_battery(28, 14, lvl, fill_hex))
+        return self._bg_img_cache[key]
+
+    def _ring_photo_cached(self, size_px, stroke_px, lvl, ring_hex, track_hex):
+        from PIL import ImageTk
+        key = ("hw_ring", size_px, stroke_px, int(lvl) if lvl is not None else -1, ring_hex, track_hex)
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_ring_photo(size_px, stroke_px, lvl, ring_hex, track_hex))
+        return self._bg_img_cache[key]
+
+    def _hw_badge_photo(self, px):
+        from PIL import ImageTk
+        key = ("hw_badge", px)
+        if key not in self._bg_img_cache:
+            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_hw_header_badge(px))
+        return self._bg_img_cache[key]
+
     def _render_details_body(self):
         win = self._details_win
         cv = self._details_canvas
@@ -1910,129 +2093,206 @@ class BatteryWidget:
         except Exception:
             return
 
-        pal = self._ui_palette()
-        W = 448
-        f_title = tkfont.Font(family="Microsoft YaHei UI", size=13, weight="bold")
-        f_name = tkfont.Font(family="Microsoft YaHei UI", size=10, weight="bold")
+        hp = self._hw_palette()
+        W = 440
+        f_title = tkfont.Font(family="Microsoft YaHei UI", size=12, weight="bold")
+        f_sec = tkfont.Font(family="Microsoft YaHei UI", size=10, weight="bold")
+        f_name = tkfont.Font(family="Microsoft YaHei UI", size=10)
         f_sub = tkfont.Font(family="Microsoft YaHei UI", size=8)
-        f_body = tkfont.Font(family="Microsoft YaHei UI", size=9)
-        f_pct = tkfont.Font(family="Segoe UI", size=20, weight="bold")
+        f_pct = tkfont.Font(family="Segoe UI", size=10, weight="bold")
+        f_ring_pct = tkfont.Font(family="Segoe UI", size=12, weight="bold")
+        f_seg = tkfont.Font(family="Microsoft YaHei UI", size=9)
+        f_seg_on = tkfont.Font(family="Microsoft YaHei UI", size=9, weight="bold")
+        f_btn = tkfont.Font(family="Microsoft YaHei UI", size=9)
 
         with self.data_lock:
             data = list(self.data)
         ts = getattr(self, "_last_update_ts", None)
         ts_txt = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else "--:--:--"
         auto_on = self._auto_refresh_enabled()
-        hidden_set = set(self.cfg.get("hidden_names") or [])
+        style = self.cfg.get("details_style", "list")
+        if style not in ("list", "ring"):
+            style = "list"
         hover = self._details_hover
 
-        CH, GAP = 92, 10
-        top_y = 88
-        cards_h = (len(data) * CH + max(0, len(data) - 1) * GAP) if data else 110
-        fy = top_y + cards_h + 12
-        H = fy + 48
+        def batt_col(lvl):
+            if lvl is not None and lvl <= 20:
+                return hp["red"]
+            return hp["green"]
+
+        # 卡片高度计算
+        top_y = 72
+        if style == "ring":
+            per_row = 4
+            rows = max(1, (len(data) + per_row - 1) // per_row) if data else 1
+            body_h = (rows * 138) if data else 76
+            card_h = 56 + body_h + 6
+        else:
+            row_h = 58
+            card_h = (12 + len(data) * row_h) if data else 108
+        fy = top_y + card_h + 14
+        H = fy + 52
         win._req_w, win._req_h = W, H
-        cv.configure(bg=pal["win"], width=W, height=H)
+        cv.configure(bg=hp["win_bg"], width=W, height=H)
         cv.delete("all")
         self._details_hot = []
         refs = self._details_img_refs
 
-        # 顶部标题栏（可拖动）
-        if self._details_app_icon is not None:
-            cv.create_image(22, 17, image=self._details_app_icon, anchor="nw")
-        cv.create_text(58, 30, text="电量助手", anchor="w", fill=pal["fg"], font=f_title)
+        # ---------- 顶部标题栏（可拖动） ----------
+        cv.create_image(20, 16, image=self._hw_badge_photo(28), anchor="nw")
+        cv.create_text(56, 30, text="电量助手", anchor="w", fill=hp["fg"], font=f_title)
+        cv.create_text(22, 56, text=f"最近更新 {ts_txt}" + (" · 自动刷新中" if auto_on else " · 已暂停自动刷新"),
+                       anchor="w", fill=hp["sub"], font=f_sub)
 
-        # 自动刷新状态胶囊
-        st_label = "自动刷新中" if auto_on else "已暂停刷新"
-        st_col = pal["accent"] if auto_on else "#E0A83E"
-        tw = f_sub.measure(st_label)
-        pw = tw + 28
-        px1 = W - 60
-        px0 = px1 - pw
-        pill_bg = _blend_hex(pal["win"], st_col, 0.15)
-        cv.create_image(px0, 18, image=self._round_photo(pw, 24, pill_bg, None, 12), anchor="nw")
-        cv.create_oval(px0 + 10, 27, px0 + 16, 33, fill=st_col, outline="")
-        cv.create_text(px0 + 21, 30, text=st_label, anchor="w", fill=st_col, font=f_sub)
+        # 华为“服务/我的”式分段胶囊：[列表 | 圆环]
+        seg_w, seg_h, seg_y = 126, 28, 16
+        seg_x0 = W - 232
+        cv.create_image(seg_x0, seg_y, image=self._round_photo(seg_w, seg_h, hp["seg_track"], None, 14), anchor="nw")
+        half = seg_w / 2.0
+        for idx_s, (label, act, key_s) in enumerate((("列表", "seg_list", "list"), ("圆环", "seg_ring", "ring"))):
+            on = (style == key_s)
+            sx = seg_x0 + idx_s * half
+            if on:
+                cv.create_image(sx + 3, seg_y + 3, image=self._round_photo(half - 6, seg_h - 6, "#FFFFFF", None, 11), anchor="nw")
+            elif hover == act:
+                cv.create_image(sx + 3, seg_y + 3, image=self._round_photo(half - 6, seg_h - 6, "#ECEEF2", None, 11), anchor="nw")
+            cv.create_text(sx + half / 2.0, seg_y + seg_h / 2.0, text=label,
+                           fill=hp["fg"] if on else hp["sub"], font=f_seg_on if on else f_seg)
+            self._details_hot.append((sx, seg_y, sx + half, seg_y + seg_h, act))
 
-        # 关闭按钮
-        c_x0, c_y0 = W - 48, 15
-        c_bg = pal["close_bg"] if hover == "close" else None
-        if c_bg:
-            cv.create_image(c_x0, c_y0, image=self._round_photo(30, 28, c_bg, None, 9), anchor="nw")
-        cv.create_text(c_x0 + 15, c_y0 + 14, text="✕", fill="#FFFFFF" if c_bg else pal["sub"], font=f_body)
-        self._details_hot.append((W - 52, 11, W - 12, 48, "close"))
+        # 右上角刷新图标按钮（自绘圆弧线 + 小箭头，清晰锐利）
+        r_cx, r_cy = W - 76, 30
+        if hover == "refresh":
+            cv.create_image(r_cx - 14, r_cy - 14, image=self._round_photo(28, 28, hp["icon_hover_bg"], None, 14), anchor="nw")
+        rc = hp["green_dark"] if (self._details_refreshing or hover == "refresh") else "#4E535C"
+        from PIL import ImageTk
+        key_r = ("hw_refresh", rc)
+        if key_r not in self._bg_img_cache:
+            self._bg_img_cache[key_r] = ImageTk.PhotoImage(_render_refresh_icon(20, rc))
+        cv.create_image(r_cx, r_cy, image=self._bg_img_cache[key_r], anchor="center")
+        self._details_hot.append((r_cx - 15, r_cy - 15, r_cx + 15, r_cy + 15, "refresh"))
 
-        # 更新时间行
-        cv.create_text(24, 67, text=f"最近更新  {ts_txt}", anchor="w", fill=pal["sub"], font=f_sub)
-        cv.create_text(W - 24, 67, text="拖动顶部移动 · Esc 关闭", anchor="e", fill=pal["sub"], font=f_sub)
+        # 右上角关闭图标按钮（浅灰圆底 + 自绘细线叉）
+        c_cx, c_cy = W - 32, 30
+        if hover == "close":
+            cv.create_image(c_cx - 14, c_cy - 14, image=self._round_photo(28, 28, hp["icon_hover_bg"], None, 14), anchor="nw")
+        xc = "#3A3E45" if hover == "close" else "#7A808A"
+        cv.create_line(c_cx - 4.5, c_cy - 4.5, c_cx + 4.5, c_cy + 4.5, fill=xc, width=1.6, capstyle="round")
+        cv.create_line(c_cx - 4.5, c_cy + 4.5, c_cx + 4.5, c_cy - 4.5, fill=xc, width=1.6, capstyle="round")
+        self._details_hot.append((c_cx - 15, c_cy - 15, c_cx + 15, c_cy + 15, "close"))
 
-        bar_w = W - 194
+        # ---------- 主体纯白大圆角卡片 ----------
+        card_w = W - 32
+        cv.create_image(16, top_y, image=self._round_photo(card_w, card_h, hp["card"], None, 22), anchor="nw")
+        refs.clear()
+
         if not data:
-            card_fill = pal["card"]
-            cv.create_image(16, top_y, image=self._round_photo(W - 32, cards_h, card_fill, pal["border"], 14), anchor="nw")
-            cv.create_text(W // 2, top_y + 36, text="暂未读取到设备电量", fill=pal["fg"], font=f_name)
-            cv.create_text(W // 2, top_y + 66, text="确认耳机/鼠标已开机连接；鼠标休眠时轻动一下即可恢复读数", fill=pal["sub"], font=f_sub)
-        else:
+            cv.create_text(W // 2, top_y + (card_h / 2 - 16), text="暂未读取到设备电量",
+                           fill=hp["fg"], font=f_sec)
+            cv.create_text(W // 2, top_y + (card_h / 2 + 14),
+                           text="确认耳机/鼠标已开机连接；鼠标休眠时轻动一下即可恢复读数",
+                           fill=hp["sub"], font=f_sub)
+        elif style == "ring":
+            # 卡片内小标题（与截图下方“设备电量”卡片一致）
+            cv.create_image(32, top_y + 16, image=self._hw_badge_photo(22), anchor="nw")
+            cv.create_text(62, top_y + 27, text="设备电量", anchor="w", fill=hp["fg"], font=f_sec)
+            if len(data) > 4:
+                cv.create_text(W - 32, top_y + 27, text=f"共 {len(data)} 台", anchor="e", fill=hp["sub"], font=f_sub)
+
+            cols = max(1, min(4, len(data)))
+            slot_w = (card_w - 28) / cols  # 1~4 台在卡片内均匀铺开
+            grid_x0 = 16 + 14
+            ring_d = 78
+            ring_s = 7
             for idx, it in enumerate(data):
-                y = top_y + idx * (CH + GAP)
+                r_i, c_i = divmod(idx, 4)
+                row_cx = grid_x0 + slot_w * (c_i + 0.5)
+                ring_cy = top_y + 56 + 52 + r_i * 138
                 lvl = it.get("level")
-                col = self.level_color(lvl)
-                c_fill = pal["card_hover"] if hover == f"card_{idx}" else pal["card"]
-                cv.create_image(16, y, image=self._round_photo(W - 32, CH, c_fill, pal["border"], 14), anchor="nw")
-
-                # 左侧柔和底色图标徽章
-                badge_col = _blend_hex(c_fill, col, 0.16)
-                cv.create_image(30, y + 24, image=self._round_photo(44, 44, badge_col, None, 12), anchor="nw")
-                cv.create_image(52, y + 46, image=self._icon_photo(it.get("kind", "device"), 25, col), anchor="center")
-
-                # 名称与来源
-                name_txt = self._fit_text(it["name"], f_name, bar_w)
-                cv.create_text(86, y + 22, text=name_txt, anchor="w", fill=pal["fg"], font=f_name)
-                src = str(it.get("source", "") or "自动识别")
-                extras = []
-                if it.get("approx"):
-                    extras.append("4 档估算")
+                col = batt_col(lvl)
+                cv.create_image(row_cx, ring_cy,
+                                image=self._ring_photo_cached(ring_d, ring_s, lvl, col, hp["track"]),
+                                anchor="center")
+                # 圆环中心深色设备图标
+                cv.create_image(row_cx, ring_cy,
+                                image=self._icon_photo(it.get("kind", "device"), 26, hp["icon_dark"]),
+                                anchor="center")
+                # 圆环正下方百分比 + 设备名
+                pct_txt = f"{'~' if it.get('approx') else ''}{lvl}%" if lvl is not None else "--"
+                py = ring_cy + ring_d / 2 + 20
+                cv.create_text(row_cx, py, text=pct_txt, fill=hp["fg"], font=f_ring_pct)
+                name_short = self._fit_text(str(it.get("name", "")), f_sub, slot_w - 8)
+                cv.create_text(row_cx, py + 21, text=name_short, fill=hp["sub"], font=f_sub)
+                # 充电中的小闪电放在圆环右上角
+                if it.get("charging"):
+                    cv.create_image(row_cx + ring_d / 2 - 5, ring_cy - ring_d / 2 + 5,
+                                    image=self._icon_photo("bolt", 14, hp["green_dark"]), anchor="center")
+        else:
+            # 华为悬浮卡片列表：左深色设备图标 + 名称 | 右百分比 + 绿色小电池图标 + 细分隔线
+            row_h = 58
+            x_left_icon = 44
+            x_text = 72
+            for idx, it in enumerate(data):
+                r_top = top_y + 6 + idx * row_h
+                cy = r_top + row_h / 2
+                lvl = it.get("level")
+                # 深色剪影设备图标
+                cv.create_image(x_left_icon, cy,
+                                image=self._icon_photo(it.get("kind", "device"), 24, hp["icon_dark"]),
+                                anchor="center")
+                # 设备名称（右侧给百分比与小电池留足空间）
+                right_reserved = 122 if it.get("charging") else 108
+                name_max_w = (W - 16 - right_reserved) - x_text
+                name_txt = self._fit_text(str(it.get("name", "")), f_name, max(60, name_max_w))
+                cv.create_text(x_text, cy, text=name_txt, anchor="w", fill=hp["fg"], font=f_name)
+                # 未在任务栏显示的小提示（弱化灰字跟在后面）
+                hidden_set = set(self.cfg.get("hidden_names") or [])
                 if it["name"] in hidden_set:
-                    extras.append("未在任务栏显示")
-                sub_txt = src + ("  ·  " + " · ".join(extras) if extras else "")
-                cv.create_text(86, y + 71, text=self._fit_text(sub_txt, f_sub, bar_w - 56), anchor="w", fill=pal["sub"], font=f_sub)
+                    nx = x_text + f_name.measure(name_txt) + 8
+                    cv.create_text(nx, cy + 1, text="未显示", anchor="w", fill=hp["sub"], font=f_sub)
 
-                # 圆角渐变进度条
-                cv.create_image(86, y + 45, image=self._bar_photo_cached(bar_w, 7, lvl or 0, col, pal["track"]), anchor="nw")
-
-                # 右侧大百分比与状态
+                # 右侧小电池图标（右对齐到卡片内边距）
+                batt_cx = W - 16 - 44  # 电池中心 x
+                pct_right = batt_cx - 24
                 approx = "~" if it.get("approx") else ""
                 pct_txt = f"{approx}{lvl}%" if lvl is not None else "--"
-                cv.create_text(W - 28, y + 26, text=pct_txt, anchor="e", fill=col, font=f_pct)
-                st_txt = "充电中" if it.get("charging") else "使用中"
-                st_fill = pal["accent"] if it.get("charging") else pal["sub"]
-                cv.create_text(W - 28, y + 71, text=st_txt, anchor="e", fill=st_fill, font=f_sub)
+                cv.create_text(pct_right, cy, text=pct_txt, anchor="e", fill=hp["fg"], font=f_pct)
+                cv.create_image(batt_cx, cy, image=self._hw_batt_photo(lvl, batt_col(lvl)), anchor="center")
+                if it.get("charging"):
+                    # 充电闪电紧贴电池右侧
+                    cv.create_image(W - 16 - 20, cy,
+                                    image=self._icon_photo("bolt", 13, hp["green_dark"]), anchor="center")
 
-        # 底部：自动刷新滑块开关 + 操作按钮
-        off_track = "#B9C3D4" if not self.is_dark() else "#4C566B"
-        cv.create_image(22, fy + 13, image=self._switch_photo(36, 20, pal["accent"], off_track, auto_on), anchor="nw")
-        cv.create_text(66, fy + 23, text="自动刷新", anchor="w", fill=pal["fg"], font=f_body)
-        sub_hint = f"每 {self.cfg.get('refresh_sec', 20)} 秒" if auto_on else "已暂停后台读取"
-        cv.create_text(128, fy + 23, text=sub_hint, anchor="w", fill=pal["sub"], font=f_sub)
-        self._details_hot.append((18, fy + 7, 235, fy + 39, "switch"))
+                # 细分隔线（从设备名左侧对齐处延伸到右侧内边距）
+                if idx < len(data) - 1:
+                    y_div = r_top + row_h
+                    cv.create_line(x_text - 4, y_div, W - 16 - 22, y_div, fill=hp["divider"], width=1)
 
-        # 立即刷新按钮
-        rb_x1, rb_x0 = W - 98, W - 194
+        # ---------- 底部：自动刷新开关 + 胶囊按钮 ----------
+        cv.create_image(22, fy + 13, image=self._switch_photo(38, 22, hp["green"], "#CFD3DB", auto_on), anchor="nw")
+        cv.create_text(68, fy + 24, text="自动刷新", anchor="w", fill=hp["fg"], font=f_btn)
+        sub_hint = f"每 {self.cfg.get('refresh_sec', 20)} 秒" if auto_on else "已暂停"
+        cv.create_text(130, fy + 24, text=sub_hint, anchor="w", fill=hp["sub"], font=f_sub)
+        self._details_hot.append((18, fy + 6, 226, fy + 42, "switch"))
+
+        # 立即刷新胶囊按钮（华为绿实心）
+        rb_x1, rb_x0 = W - 100, W - 198
         r_hover = hover == "refresh"
-        r_fill = pal["accent_hover"] if (r_hover and not self._details_refreshing) else pal["accent"]
-        cv.create_image(rb_x0, fy + 7, image=self._round_photo(96, 32, r_fill, None, 10), anchor="nw")
-        cv.create_text((rb_x0 + rb_x1) / 2, fy + 23, text="读取中…" if self._details_refreshing else "立即刷新", fill=pal["accent_fg"], font=f_body)
-        self._details_hot.append((rb_x0, fy + 5, rb_x1, fy + 41, "refresh"))
+        r_fill = hp["green_hover"] if r_hover else hp["green"]
+        cv.create_image(rb_x0, fy + 8, image=self._round_photo(rb_x1 - rb_x0, 32, r_fill, None, 16), anchor="nw")
+        cv.create_text((rb_x0 + rb_x1) / 2, fy + 24,
+                       text="读取中…" if self._details_refreshing else "立即刷新",
+                       fill="#FFFFFF", font=f_btn)
+        self._details_hot.append((rb_x0, fy + 6, rb_x1, fy + 42, "refresh"))
 
-        # 关闭按钮
-        cb_x0, cb_x1 = W - 88, W - 22
-        cb_fill = pal["btn_hover"] if hover == "closebtn" else pal["btn"]
-        cv.create_image(cb_x0, fy + 7, image=self._round_photo(cb_x1 - cb_x0, 32, cb_fill, None, 10), anchor="nw")
-        cv.create_text((cb_x0 + cb_x1) / 2, fy + 23, text="关闭", fill=pal["fg"], font=f_body)
-        self._details_hot.append((cb_x0, fy + 5, cb_x1, fy + 41, "closebtn"))
+        # 关闭胶囊按钮（浅灰）
+        cb_x0, cb_x1 = W - 92, W - 20
+        cb_fill = hp["btn_gray_hover"] if hover == "closebtn" else hp["btn_gray"]
+        cv.create_image(cb_x0, fy + 8, image=self._round_photo(cb_x1 - cb_x0, 32, cb_fill, None, 16), anchor="nw")
+        cv.create_text((cb_x0 + cb_x1) / 2, fy + 24, text="关闭", fill=hp["fg"], font=f_btn)
+        self._details_hot.append((cb_x0, fy + 6, cb_x1, fy + 42, "closebtn"))
 
         win.geometry(f"{W}x{H}")
-        refs.clear()
         self._position_details_window(win)
 
     # ----- Threads -----
