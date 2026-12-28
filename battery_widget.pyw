@@ -914,10 +914,10 @@ def _blend_hex(hex1, hex2, t):
     return "#%02x%02x%02x" % c
 
 
-def _render_device_icon(kind, px, color_hex):
-    """实心剪影 + 负空间镂空细节的设备图标，22px 小尺寸也饱满清晰。"""
+def _render_device_icon(kind, px, color_hex, out_px=None):
+    """鸿蒙风格清爽设备剪影：均匀圆润笔画 + 利落负空间细节，小尺寸边缘干净不臃肿。"""
     from PIL import Image, ImageDraw
-    S = int(px * 8)  # 8x 超采样
+    S = int(px * 10)  # 10x 超采样
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)  # 默认替换模式：alpha=0 的镂空可直接擦除像素
     u = S / 24.0
@@ -928,56 +928,56 @@ def _render_device_icon(kind, px, color_hex):
         b = [v * u for v in box]
         d.rounded_rectangle(
             b, radius=rad * u, fill=fill, outline=outline,
-            width=max(1, int(round(width * u if isinstance(width, float) else width))),
+            width=max(1, int(round(width * u))),
         )
 
-    if kind == "headset":
-        # 粗头梁弧线
-        arc_box = [3.5 * u, 2.1 * u, 20.5 * u, 19.1 * u]
-        d.arc(arc_box, start=180, end=360, fill=col, width=max(1, int(round(2.85 * u))))
-        # 厚实耳罩（圆角胶囊形）
-        rr([2.4, 10.2, 7.0, 20.6], 1.95, fill=col)
-        rr([17.0, 10.2, 21.6, 20.6], 1.95, fill=col)
-    elif kind == "mouse":
-        rr([6.2, 2.1, 17.8, 21.9], 5.7, fill=col)
-        # 滚轮镂空槽
-        rr([11.05, 5.1, 12.95, 9.5], 0.95, fill=cut)
-    elif kind == "keyboard":
-        rr([2.0, 5.2, 22.0, 18.8], 3.1, fill=col)
-        xs = [4.55 + i * 3.25 for i in range(5)]
-        for yy in (7.6, 10.8):
-            for xx in xs:
-                rr([xx, yy, xx + 2.1, yy + 2.1], 0.45, fill=cut)
-        rr([7.6, 14.2, 16.4, 16.3], 0.5, fill=cut)
-    elif kind == "gamepad":
-        rr([2.2, 6.3, 21.8, 16.6], 4.4, fill=col)
-        # 手柄握把弧度补圆
-        for cx in (5.8, 18.2):
-            r = 3.25 * u
-            d.ellipse([cx * u - r, 15.2 * u - r, cx * u + r, 15.2 * u + r], fill=col)
-        # 十字键与动作键镂空
-        rr([6.3, 10.6, 10.1, 12.0], 0.35, fill=cut)
-        rr([7.5, 9.4, 8.9, 13.2], 0.35, fill=cut)
-        for bx, by in ((15.6, 9.9), (17.7, 12.0)):
-            r = 0.98 * u
-            d.ellipse([bx * u - r, by * u - r, bx * u + r, by * u + r], fill=cut)
-    elif kind == "phone":
-        rr([5.8, 1.8, 18.2, 22.2], 3.2, fill=col)
-        rr([9.3, 4.0, 14.7, 5.2], 0.55, fill=cut)
-        rr([10.2, 19.6, 13.8, 20.5], 0.45, fill=cut)
-    elif kind == "watch":
-        # 表带 + 圆角表壳
-        rr([8.2, 1.2, 15.8, 22.8], 2.0, fill=col)
-        rr([5.4, 5.6, 18.6, 18.4], 3.4, fill=col)
-        rr([7.6, 7.8, 16.4, 16.2], 2.0, fill=cut)
-    else:
-        # 通用智能设备（手环/充电仓/随身设备）：竖向圆角机身 + 指示灯镂空，不再用电池剪影
-        rr([5.6, 2.4, 18.4, 21.6], 3.8, fill=col)
-        rr([8.6, 5.6, 15.4, 7.0], 0.7, fill=cut)
-        r = 1.05 * u
-        d.ellipse([12 * u - r, 17.6 * u - r, 12 * u + r, 17.6 * u + r], fill=cut)
+    def dot(cx, cy, r, fill):
+        d.ellipse([(cx - r) * u, (cy - r) * u, (cx + r) * u, (cy + r) * u], fill=fill)
 
-    return im.resize((px, px), Image.LANCZOS)
+    if kind == "headset":
+        # 纤细头梁弧线（带圆头端点）+ 修长圆润耳罩
+        d.arc([3.8 * u, 2.3 * u, 20.2 * u, 18.7 * u], start=180, end=360,
+              fill=col, width=max(2, int(round(2.15 * u))))
+        rr([2.5, 10.6, 6.9, 20.0], 2.05, fill=col)
+        rr([17.1, 10.6, 21.5, 20.0], 2.05, fill=col)
+    elif kind == "mouse":
+        rr([6.8, 2.3, 17.2, 21.7], 5.2, fill=col)
+        rr([10.85, 5.2, 13.15, 9.3], 1.1, fill=cut)
+        rr([11.5, 9.4, 12.5, 12.4], 0.35, fill=cut)
+    elif kind == "keyboard":
+        rr([2.4, 5.2, 21.6, 18.8], 3.0, fill=col)
+        for xx in (4.65, 8.85, 13.05, 17.25):
+            rr([xx, 7.5, xx + 2.2, 9.9], 0.4, fill=cut)
+        rr([7.0, 11.8, 17.0, 13.8], 0.5, fill=cut)
+    elif kind == "gamepad":
+        # 饱满圆润的斜握把 + 主机身
+        lw = max(2, int(round(5.0 * u)))
+        for p0, p1 in (((6.2, 12.2), (4.7, 18.2)), ((17.8, 12.2), (19.3, 18.2))):
+            d.line([(p0[0] * u, p0[1] * u), (p1[0] * u, p1[1] * u)], fill=col, width=lw)
+            dot(p1[0], p1[1], 2.5, col)
+        rr([2.4, 6.0, 21.6, 15.6], 4.4, fill=col)
+        # 十字键与动作键镂空
+        rr([6.2, 10.2, 10.0, 11.6], 0.35, fill=cut)
+        rr([7.4, 9.0, 8.8, 12.8], 0.35, fill=cut)
+        dot(16.2, 9.9, 0.95, cut)
+        dot(18.0, 11.6, 0.95, cut)
+    elif kind == "phone":
+        rr([5.6, 1.8, 18.4, 22.2], 3.4, fill=col)
+        rr([9.6, 4.1, 14.4, 5.2], 0.55, fill=cut)
+        rr([9.8, 19.2, 14.2, 20.2], 0.5, fill=cut)
+    elif kind == "watch":
+        rr([8.4, 1.4, 15.6, 22.6], 1.8, fill=col)
+        rr([5.2, 5.6, 18.8, 18.4], 3.4, fill=col)
+        rr([18.2, 9.2, 20.2, 12.4], 0.7, fill=col)
+        rr([7.4, 7.8, 16.6, 16.2], 2.0, fill=cut)
+    else:
+        # 通用智能设备：圆润竖向机身 + 顶部细灯带 + 底部指示灯点
+        rr([5.6, 2.6, 18.4, 21.4], 4.0, fill=col)
+        rr([8.8, 6.0, 15.2, 7.1], 0.55, fill=cut)
+        dot(12.0, 16.8, 1.1, cut)
+
+    target = int(out_px) if out_px else int(px)
+    return im.resize((target, target), Image.LANCZOS)
 
 
 def _render_bolt_icon(px, color_hex="#F5C542"):
@@ -1453,31 +1453,72 @@ class BatteryWidget:
             elif crisp:
                 # 纯透明键色(#010101)模式：alpha 二值化后像素要么 100% 图标色要么完全透明，任何壁纸/毛玻璃任务栏都无杂边
                 r, g, b, a = im.split()
-                a = a.point(lambda v: 255 if v >= 100 else 0)
+                a = a.point(lambda v: 255 if v >= 138 else 0)
                 im = Image.merge("RGBA", (r, g, b, a))
             self._icon_cache[key] = ImageTk.PhotoImage(im)
         return self._icon_cache[key]
 
+    def taskbar_mono_color(self):
+        """鸿蒙状态栏风格统一单色：深色任务栏用柔白，浅色任务栏用深炭灰。"""
+        return "#DFE3EA" if self.is_dark() else "#2E3238"
+
     def _slot_photo(self, item, sw, h_px, col, key_bg, hovered=False):
-        """任务栏图标槽位：透明底 + 高 alpha 实心像素 + 充电徽章，适配半透明毛玻璃任务栏。"""
-        from PIL import ImageTk, Image
-        key = ("slot", item.get("kind"), sw, h_px, col, key_bg, bool(item.get("charging")), bool(hovered), self.is_dark())
+        """华为/鸿蒙状态栏风任务栏图标：统一单色设备图标，充电显示小巧绿色闪电角标，低电量显示红点。
+
+        采用掩膜合成（先对各形状 alpha 掩膜超采样缩小+二值化，再填纯纯色）：
+        每个不透明像素都是 100% 纯正目标色，不会和透明黑/键色混出暗边或紫边。
+        """
+        from PIL import ImageTk, Image, ImageDraw, ImageChops
+        lvl = item.get("level")
+        low = (not item.get("charging")) and (lvl is not None and lvl <= 20)
+        charging = bool(item.get("charging"))
+        dark = self.is_dark()
+        key = ("hm_slot2", item.get("kind"), sw, h_px, col, key_bg, charging, low, bool(hovered), dark)
         if key not in self._icon_cache:
-            dark = self.is_dark()
-            im = Image.new("RGBA", (int(sw), int(h_px)), (0, 0, 0, 0))
-            icon_col = _blend_hex(col, "#FFFFFF" if dark else "#000000", 0.20) if hovered else col
-            ico = _render_device_icon(item.get("kind", "device"), 22, icon_col)
-            ix = int(round((sw - ico.width) / 2))
-            iy = int(round((h_px - ico.height) / 2)) - 1
-            im.alpha_composite(ico, (max(0, ix), max(0, iy)))
-            if item.get("charging"):
-                # halo 使用纯透明键色，显示时该环自动透明，自然形成图标与徽章间的隔离空隙
-                badge = _render_charge_badge(13, self.TRANSPARENT_BG)
-                im.alpha_composite(badge, (int(sw - 14), int(h_px - 14)))
-            r, g, b, a = im.split()
-            a = a.point(lambda v: 255 if v >= 100 else 0)
-            im = Image.merge("RGBA", (r, g, b, a))
-            self._icon_cache[key] = ImageTk.PhotoImage(im)
+            k = 4
+            W, H = int(sw) * k, int(h_px) * k
+            icon_col = _blend_hex(col, "#FFFFFF" if dark else "#000000", 0.18) if hovered else col
+
+            # 1. 设备主体 alpha 掩膜
+            icon_px = 20
+            ico = _render_device_icon(item.get("kind", "device"), icon_px, icon_col, out_px=icon_px * k)
+            m_icon_big = Image.new("L", (W, H), 0)
+            ix = int(round((W - ico.width) / 2))
+            iy = int(round((H - ico.height) / 2)) - int(round(0.5 * k))
+            m_icon_big.paste(ico.getchannel("A"), (max(0, ix), max(0, iy)))
+            m_icon = m_icon_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 132 else 0)
+
+            # 2. 角标掩膜与隔离环掩膜
+            m_halo = Image.new("L", (int(sw), int(h_px)), 0)
+            m_badge = Image.new("L", (int(sw), int(h_px)), 0)
+            bcol = "#45D16C"
+            if charging or low:
+                hb_big = Image.new("L", (W, H), 0)
+                hd = ImageDraw.Draw(hb_big)
+                bb_big = Image.new("L", (W, H), 0)
+                bd = ImageDraw.Draw(bb_big)
+                bx, by = (W - 7.0 * k), (H - 7.4 * k)
+                halo_r = (5.5 if charging else 4.9) * k
+                hd.ellipse([bx - halo_r, by - halo_r, bx + halo_r, by + halo_r], fill=255)
+                if charging:
+                    bcol = "#46D46E" if dark else "#2CAE44"
+                    br = 4.3 * k
+                    pts = [(0.56, 0.04), (0.17, 0.54), (0.44, 0.54), (0.35, 0.96), (0.83, 0.44), (0.54, 0.44)]
+                    bd.polygon([(bx - br + x * 2 * br, by - br + y * 2 * br) for x, y in pts], fill=255)
+                else:
+                    bcol = "#FA5151"
+                    rr_ = 2.8 * k
+                    bd.ellipse([bx - rr_, by - rr_, bx + rr_, by + rr_], fill=255)
+                m_halo = hb_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 128 else 0)
+                m_badge = bb_big.resize((int(sw), int(h_px)), Image.LANCZOS).point(lambda v: 255 if v >= 128 else 0)
+
+            # 3. 组合掩膜并填纯纯色，背景填透明键色
+            body_mask = ImageChops.subtract(m_icon, m_halo)
+            out = Image.new("RGBA", (int(sw), int(h_px)), _rgba(key_bg))
+            out.paste(_rgba(icon_col), (0, 0, int(sw), int(h_px)), body_mask)
+            if charging or low:
+                out.paste(_rgba(bcol), (0, 0, int(sw), int(h_px)), m_badge)
+            self._icon_cache[key] = ImageTk.PhotoImage(out)
         return self._icon_cache[key]
 
     def _pill_photo(self, w_px, h_px):
@@ -1541,7 +1582,7 @@ class BatteryWidget:
                 if mode == "icons":
                     self.canvas.create_image(
                         cur_x, 0, anchor="nw",
-                        image=self._slot_photo(item, sw, h_px, col, bg_now, hovered=(self._hover_idx == idx)),
+                        image=self._slot_photo(item, sw, h_px, self.taskbar_mono_color(), bg_now, hovered=(self._hover_idx == idx)),
                     )
                 elif mode == "compact":
                     cx = cur_x + sw / 2
