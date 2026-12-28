@@ -1,0 +1,26 @@
+# Python / PyInstaller
+__pycache__/
+*.py[cod]
+*.spec
+build/
+build_*/
+dist/
+dist_*/
+build_all/
+build_pkg*/
+.venv/
+venv/
+
+# Local user config and diagnostics
+battery_widget_config.json
+diag.log
+crash.log
+
+# Release artifacts (uploaded to GitHub Releases instead)
+release/*.exe
+release/*.zip
+release/使用说明.txt
+
+# Temporary screenshots
+popup_*.png
+taskbar_*.png
