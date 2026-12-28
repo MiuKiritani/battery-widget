@@ -4,10 +4,11 @@
     python build.py
 
 产物输出到 release/ 目录：
-    BatteryWidget-Setup-1.0.0.exe     安装包
-    BatteryWidget-Portable-1.0.0.exe  便携版
+    BatteryWidget-Setup-<版本号>.exe     安装包
+    BatteryWidget-Portable-<版本号>.exe  便携版
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,12 @@ import zipfile
 BASE = os.path.dirname(os.path.abspath(__file__))
 RELEASE = os.path.join(BASE, "release")
 BUILD_ROOT = os.path.join(BASE, "build_release")
+
+
+def app_version():
+    txt = open(os.path.join(BASE, "battery_widget.pyw"), encoding="utf-8").read()
+    m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', txt)
+    return m.group(1) if m else "1.0.0"
 
 
 def pyinstaller(extra_args, script):
@@ -59,12 +66,13 @@ def main():
     )
 
     dist_dir = os.path.join(BUILD_ROOT, "dist")
-    setup_dst = os.path.join(RELEASE, "BatteryWidget-Setup-1.0.0.exe")
-    port_dst = os.path.join(RELEASE, "BatteryWidget-Portable-1.0.0.exe")
+    ver = app_version()
+    setup_dst = os.path.join(RELEASE, f"BatteryWidget-Setup-{ver}.exe")
+    port_dst = os.path.join(RELEASE, f"BatteryWidget-Portable-{ver}.exe")
     shutil.copy2(os.path.join(dist_dir, "BatteryWidgetSetup.exe"), setup_dst)
     shutil.copy2(os.path.join(dist_dir, "BatteryWidgetPortable.exe"), port_dst)
 
-    zip_path = os.path.join(RELEASE, "BatteryWidget-v1.0.0.zip")
+    zip_path = os.path.join(RELEASE, f"BatteryWidget-v{ver}.zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.write(setup_dst, arcname=os.path.basename(setup_dst))
         z.write(port_dst, arcname=os.path.basename(port_dst))
@@ -72,7 +80,6 @@ def main():
         if os.path.isfile(readme):
             z.write(readme, arcname="使用说明.txt")
 
-    shutil.rmtree(BUILD_ROOT, ignore_errors=True)
     print("Build complete:")
     print(" ", setup_dst)
     print(" ", port_dst)

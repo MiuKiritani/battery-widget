@@ -28,7 +28,7 @@ import faulthandler
 import traceback as _traceback
 from ctypes import POINTER, byref, c_void_p, sizeof, Structure
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
     # 打包成 exe 后写入用户目录，避免安装目录不可写或临时解压目录被清理
