@@ -29,7 +29,7 @@ import faulthandler
 import traceback as _traceback
 from ctypes import POINTER, byref, c_void_p, sizeof, Structure
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
     # 打包成 exe 后写入用户目录，避免安装目录不可写或临时解压目录被清理
@@ -1676,7 +1676,9 @@ class BatteryWidget:
             user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | 0x00080000)
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, int(x), int(y), 0, 0, 0x0001 | 0x0010 | 0x0040)
 
-        strip = Image.new("RGBA", (int(w_px), int(h_px)), (0, 0, 0, 0))
+        # 背景用 alpha=1 极微弱底（肉眼不可见）：逐像素透明窗口只有 alpha>0 像素才接收鼠标事件，
+        # 全透明会让细线图标空隙穿透到任务栏导致悬停提示/点击失灵。
+        strip = Image.new("RGBA", (int(w_px), int(h_px)), (0, 0, 0, 1))
         self._slot_bounds = []
         if not items:
             empty_col = "#E6EAF2" if dark else "#363C46"
@@ -1900,7 +1902,8 @@ class BatteryWidget:
         user32.GetWindowRect(c_void_p(self.hwnd), byref(r))
         tw = win.winfo_width()
         th = win.winfo_height()
-        tx = max(0, min(r.left + offset_x, 1920 - tw - 8))
+        sw = user32.GetSystemMetrics(0)
+        tx = max(0, min(r.left + offset_x, sw - tw - 8))
         ty = max(0, r.top - th - 6)
         win.geometry(f"+{tx}+{ty}")
         self._tip_win = win
