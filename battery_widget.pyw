@@ -26,10 +26,11 @@ import uuid
 import winreg
 import atexit
 import faulthandler
+import gc
 import traceback as _traceback
 from ctypes import POINTER, byref, c_void_p, sizeof, Structure
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
     # 打包成 exe 后写入用户目录，避免安装目录不可写或临时解压目录被清理
@@ -70,6 +71,45 @@ def resource_path(name):
     if os.path.exists(p):
         return p
     return os.path.join(SCRIPT_DIR, name)
+
+
+# ---------------- 内存占用控制 ----------------
+_TRIM_READY = False
+
+
+def trim_working_set(collect=True):
+    """把进程里已经不活跃的内存页还给系统，显著降低任务管理器里显示的内存占用。
+
+    挂件长期驻留，Python/tkinter/PIL 的堆只涨不缩；每次刷新后主动回收一次即可，
+    代价是下次访问这些页时重新缺页（毫秒级，对 20~60 秒一次的刷新无感）。
+    实测 SetProcessWorkingSetSizeEx(-1,-1) 在本机返回 ERROR_INVALID_PARAMETER，
+    所以直接用 psapi.EmptyWorkingSet。
+    """
+    global _TRIM_READY
+    try:
+        if collect:
+            gc.collect()
+        if not _TRIM_READY:
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            psapi.EmptyWorkingSet.argtypes = [w.HANDLE]
+            psapi.EmptyWorkingSet.restype = w.BOOL
+            kernel32.GetCurrentProcess.restype = w.HANDLE
+            _TRIM_READY = True
+            trim_working_set._api = psapi
+        trim_working_set._api.EmptyWorkingSet(kernel32.GetCurrentProcess())
+    except Exception:
+        pass
+
+
+def cache_put(cache, key, value, limit=128):
+    """带上限的 FIFO 缓存：满了先淘汰最早写入的条目，杜绝图标/电量条缓存无限增长。"""
+    if key not in cache and len(cache) >= limit:
+        try:
+            cache.pop(next(iter(cache)))
+        except Exception:
+            cache.clear()
+    cache[key] = value
+    return value
 
 # ---------------- DPI & Win32 ----------------
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -352,6 +392,10 @@ def clean_bt_name(name):
 
 
 # ---------------- Source 1: Windows battery properties (all present nodes) ----------------
+# 采集过程的旁路信息（避免为判断蓝牙设备是否存在而重复枚举 PnP 节点）
+_SCAN_META = {"bt_nodes": 0}
+
+
 def _read_prop_str(h, di, key):
     buf = ctypes.create_string_buffer(520)
     size = w.ULONG(0)
@@ -366,6 +410,7 @@ def _read_prop_str(h, di, key):
 def collect_bt_props():
     """遍历所有在线 PnP 节点查系统电池电量属性，按物理容器去重"""
     found = []
+    _SCAN_META["bt_nodes"] = 0
     h = setupapi.SetupDiGetClassDevsW(None, None, None, 2 | 4)
     if not h or h == c_void_p(-1).value:
         return found
@@ -380,6 +425,10 @@ def collect_bt_props():
                 continue
             iid = idbuf.value
             iid_up = iid.upper()
+            # 统计当前在线的蓝牙节点数：没有任何蓝牙设备时直接跳过 WinRT GATT 读取，
+            # 避免白白加载 asyncio + winrt（实测常驻约 5.5MB 内存）
+            if iid_up.startswith(("BTHENUM\\", "BTHLE\\", "BTHLEDEVICE\\")):
+                _SCAN_META["bt_nodes"] += 1
             # 跳过笔记本自身电池/电源/无线电节点
             if iid_up.startswith(("BATTERY\\", "ACPI\\", "SWD\\RADIO\\", "HTREE\\")):
                 continue
@@ -856,7 +905,8 @@ def collect_all(logi_engine):
         candidates.append(it)
 
     bt_props = collect_bt_props()
-    gatt_items = collect_ble_gatt()
+    # 没有任何在线蓝牙节点时不做 WinRT GATT 读取：不加载 asyncio/winrt，省约 5.5MB 常驻内存
+    gatt_items = collect_ble_gatt() if _SCAN_META.get("bt_nodes") else [] 
 
     # GATT 与属性合并：同蓝牙地址（MAC）匹配则合并
     merged_bt = list(bt_props)
@@ -1637,6 +1687,7 @@ class BatteryWidget:
         if bool(hide) == self._fs_hidden:
             return
         self._fs_hidden = bool(hide)
+        self._ulw_sig = None  # 强制下次绘制重新推送位图（窗口被 withdraw 过）
         if hide:
             self._hide_tip()
             try:
@@ -1699,7 +1750,7 @@ class BatteryWidget:
                 r, g, b, a = im.split()
                 a = a.point(lambda v: 255 if v >= 138 else 0)
                 im = Image.merge("RGBA", (r, g, b, a))
-            self._icon_cache[key] = ImageTk.PhotoImage(im)
+            cache_put(self._icon_cache, key, ImageTk.PhotoImage(im))
         return self._icon_cache[key]
 
     def _line_icon_color(self, item, dark, hovered=False):
@@ -1715,14 +1766,10 @@ class BatteryWidget:
 
     def _line_icon_pil(self, kind, px, color_hex):
         key = ("line_ico", kind, int(px), color_hex)
-        im = self._glass_pil_cache.get(key) if hasattr(self, "_glass_pil_cache") else None
+        im = self._glass_pil_cache.get(key)
         if im is None:
             im = _render_line_device_icon(kind, int(px), color_hex)
-            if not hasattr(self, "_glass_pil_cache"):
-                self._glass_pil_cache = {}
-            if len(self._glass_pil_cache) > 96:
-                self._glass_pil_cache.clear()
-            self._glass_pil_cache[key] = im
+            cache_put(self._glass_pil_cache, key, im, limit=64)
         return im
 
     def _line_slot_pil(self, item, sw, h_px, dark, hovered=False, icon_px=21):
@@ -1767,6 +1814,15 @@ class BatteryWidget:
         if not (ex & 0x00080000):
             user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | 0x00080000)
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, int(x), int(y), 0, 0, 0x0001 | 0x0010 | 0x0040)
+
+        # 内容完全没变时不重画、不重新推送位图：省掉每次刷新的一堆临时 PIL 图和 GDI 位图
+        sig = (
+            int(w_px), int(h_px), bool(dark), int(self._hover_idx),
+            tuple((it.get("key"), it.get("kind"), it.get("level"), bool(it.get("charging"))) for it in items),
+        )
+        if sig == getattr(self, "_ulw_sig", None) and self._ulw_img is not None:
+            return
+        self._ulw_sig = sig
 
         # 背景用 alpha=1 极微弱底（肉眼不可见）：逐像素透明窗口只有 alpha>0 像素才接收鼠标事件，
         # 全透明会让细线图标空隙穿透到任务栏导致悬停提示/点击失灵。
@@ -1813,7 +1869,7 @@ class BatteryWidget:
             im = Image.merge("RGBA", (r, g, b, a))
             bg = Image.new("RGBA", im.size, _rgba(key_bg))
             bg.paste(im, (0, 0), im)
-            self._icon_cache[key] = ImageTk.PhotoImage(bg)
+            cache_put(self._icon_cache, key, ImageTk.PhotoImage(bg))
         return self._icon_cache[key]
 
     def _pill_photo(self, w_px, h_px):
@@ -1822,7 +1878,7 @@ class BatteryWidget:
         key = (w_px, h_px, fill, outline)
         if key not in self._bg_img_cache:
             from PIL import ImageTk
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_pill_bg(w_px, h_px, fill, outline))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_pill_bg(w_px, h_px, fill, outline)))
         return self._bg_img_cache[key]
 
     def draw(self):
@@ -1939,7 +1995,7 @@ class BatteryWidget:
         from PIL import ImageTk
         key = ("bar", int(w), int(h), int(round(lvl)), col, track)
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_progress_bar(w, h, lvl, col, track))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_progress_bar(w, h, lvl, col, track)))
         return self._bg_img_cache[key]
 
     # ----- Tooltip (especially useful in compact mode) -----
@@ -2194,14 +2250,14 @@ class BatteryWidget:
         from PIL import ImageTk
         key = ("rr", int(w), int(h), fill, outline, radius)
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_round_rect(w, h, fill, outline, radius))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_round_rect(w, h, fill, outline, radius)))
         return self._bg_img_cache[key]
 
     def _switch_photo(self, w, h, on_col, off_col, is_on):
         from PIL import ImageTk
         key = ("sw", w, h, on_col, off_col, bool(is_on))
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_switch(w, h, on_col, off_col, is_on))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_switch(w, h, on_col, off_col, is_on)))
         return self._bg_img_cache[key]
 
     def _fit_text(self, text, font, max_w):
@@ -2373,6 +2429,8 @@ class BatteryWidget:
                 win.destroy()
             except Exception:
                 pass
+        # 详情弹窗用完即释放：回收它持有的 PhotoImage 和画布内存
+        trim_working_set()
 
     def _position_details_window(self, win, force=False):
         try:
@@ -2424,21 +2482,21 @@ class BatteryWidget:
         from PIL import ImageTk
         key = ("hw_batt", int(lvl) if lvl is not None else -1, fill_hex)
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_hw_battery(28, 14, lvl, fill_hex))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_hw_battery(28, 14, lvl, fill_hex)))
         return self._bg_img_cache[key]
 
     def _ring_photo_cached(self, size_px, stroke_px, lvl, ring_hex, track_hex):
         from PIL import ImageTk
         key = ("hw_ring", size_px, stroke_px, int(lvl) if lvl is not None else -1, ring_hex, track_hex)
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_ring_photo(size_px, stroke_px, lvl, ring_hex, track_hex))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_ring_photo(size_px, stroke_px, lvl, ring_hex, track_hex)))
         return self._bg_img_cache[key]
 
     def _hw_badge_photo(self, px):
         from PIL import ImageTk
         key = ("hw_badge", px)
         if key not in self._bg_img_cache:
-            self._bg_img_cache[key] = ImageTk.PhotoImage(_render_hw_header_badge(px))
+            cache_put(self._bg_img_cache, key, ImageTk.PhotoImage(_render_hw_header_badge(px)))
         return self._bg_img_cache[key]
 
     def _render_details_body(self):
@@ -2690,6 +2748,7 @@ class BatteryWidget:
                 waited += 0.2
 
     def _poll_ui_queue(self):
+        got_data = False
         try:
             while True:
                 kind, payload = self.ui_queue.get_nowait()
@@ -2702,8 +2761,12 @@ class BatteryWidget:
                     self.draw()
                     if self._details_win is not None:
                         self._render_details_body()
+                    got_data = True
         except queue.Empty:
             pass
+        if got_data:
+            # 每轮硬件扫描+重绘后回收一次：清掉临时 PIL 图/GDI 缓冲并把冷页还给系统
+            trim_working_set()
         if not self.stop_event.is_set():
             self.root.after(120, self._poll_ui_queue)
 
