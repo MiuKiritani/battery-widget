@@ -29,7 +29,7 @@ import faulthandler
 import traceback as _traceback
 from ctypes import POINTER, byref, c_void_p, sizeof, Structure
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
     # 打包成 exe 后写入用户目录，避免安装目录不可写或临时解压目录被清理
@@ -103,6 +103,20 @@ SWP_SHOWWINDOW = 0x0040
 
 class RECT(Structure):
     _fields_ = [("left", w.LONG), ("top", w.LONG), ("right", w.LONG), ("bottom", w.LONG)]
+
+
+class MONITORINFO(Structure):
+    _fields_ = [("cbSize", w.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", w.DWORD)]
+
+
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = w.HWND
+user32.GetWindowThreadProcessId.argtypes = [w.HWND, POINTER(w.DWORD)]
+user32.GetWindowThreadProcessId.restype = w.DWORD
+user32.MonitorFromWindow.argtypes = [c_void_p, w.DWORD]
+user32.MonitorFromWindow.restype = c_void_p
+user32.GetMonitorInfoW.argtypes = [c_void_p, POINTER(MONITORINFO)]
+user32.GetMonitorInfoW.restype = w.BOOL
 
 
 # ---------------- Config ----------------
@@ -1411,6 +1425,7 @@ class BatteryWidget:
         self._details_refreshing = False
         self._details_app_icon = None
         self._hover_idx = -1
+        self._fs_hidden = False
         self._show_event = kernel32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
 
         self._apply_position(initial=True)
@@ -1423,6 +1438,7 @@ class BatteryWidget:
         self.root.after(120, self._poll_ui_queue)
         self.root.after(2500, self._reposition_loop)
         self.root.after(300, self._poll_show_event)
+        self.root.after(400, self._fullscreen_watch_loop)
 
     # ----- Styles & window -----
     def is_dark(self):
@@ -1574,8 +1590,84 @@ class BatteryWidget:
             y = tr.bottom - h_px - 8
         return max(0, x), max(0, y)
 
+    def _is_fullscreen_foreground(self):
+        """前台窗口是否正好全屏覆盖挂件所在显示器（全屏视频/游戏/放映），是则返回 True。"""
+        try:
+            fg = user32.GetForegroundWindow()
+            if not fg:
+                return False
+            pid = w.DWORD()
+            user32.GetWindowThreadProcessId(fg, byref(pid))
+            if pid.value == os.getpid():
+                return False
+            if not user32.IsWindowVisible(fg):
+                return False
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(fg, cls, 64)
+            if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                return False
+            hmon_fg = user32.MonitorFromWindow(c_void_p(fg), 2)  # MONITOR_DEFAULTTONEAREST
+            hmon_self = user32.MonitorFromWindow(c_void_p(self.hwnd), 2)
+            if not hmon_fg or (hmon_self and hmon_fg != hmon_self):
+                return False
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if not user32.GetMonitorInfoW(hmon_fg, byref(mi)):
+                return False
+            r = RECT()
+            user32.GetWindowRect(c_void_p(fg), byref(r))
+            m = mi.rcMonitor
+            return (r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom)
+        except Exception:
+            return False
+
+    def _fullscreen_watch_loop(self):
+        if self.stop_event.is_set():
+            return
+        try:
+            fs = self._is_fullscreen_foreground()
+            if fs != self._fs_hidden and not self._drag.get("active"):
+                self._set_fullscreen_hidden(fs)
+        except Exception:
+            pass
+        self.root.after(300, self._fullscreen_watch_loop)
+
+    def _set_fullscreen_hidden(self, hide):
+        """全屏应用时把挂件从画面中收起（只在任务栏可见时显示），退出全屏后自动恢复。"""
+        if bool(hide) == self._fs_hidden:
+            return
+        self._fs_hidden = bool(hide)
+        if hide:
+            self._hide_tip()
+            try:
+                if self._details_win is not None:
+                    self._close_details()
+            except Exception:
+                pass
+            try:
+                self.root.withdraw()
+            except Exception:
+                pass
+        else:
+            try:
+                self.root.deiconify()
+                self.root.attributes("-topmost", True)
+            except Exception:
+                pass
+            try:
+                self._apply_window_styles()
+            except Exception:
+                pass
+            try:
+                self.draw()
+            except Exception:
+                pass
+
     def _reposition_loop(self):
         if self.stop_event.is_set():
+            return
+        if self._fs_hidden:
+            self.root.after(2500, self._reposition_loop)
             return
         if not (isinstance(self.cfg.get("manual_pos"), (list, tuple)) and len(self.cfg.get("manual_pos")) >= 2) and not self._drag.get("active"):
             x, y = self._get_taskbar_snap_pos()
@@ -1734,6 +1826,8 @@ class BatteryWidget:
         return self._bg_img_cache[key]
 
     def draw(self):
+        if self._fs_hidden:
+            return
         self._hide_tip()
         self.canvas.delete("all")
         dark = self.is_dark()
